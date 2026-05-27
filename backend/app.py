@@ -1,0 +1,500 @@
+"""FastAPI backend for the aibaclaudeprompts UI.
+
+Wraps the four CLI/TUI scripts in the in-project ``utils/`` directory so the
+React Native Web frontend can:
+  - browse Claude projects + sessions
+  - save / list prompt sidecar files
+  - save / list /cost and /context sidecar files
+  - read the combined view (prompts + latest cost + latest context)
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Optional
+
+logging.basicConfig(
+    level=os.environ.get("AIBACLAUDEPROMPTS_LOG_LEVEL", "INFO"),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+log = logging.getLogger("aibaclaudeprompts")
+
+# Make the in-project utils/ directory importable so we can reuse the
+# four claude_*.py scripts without copy-pasting their logic.
+# Layout:  aibaclaudeprompts/backend/app.py  →  aibaclaudeprompts/utils/
+_DEFAULT_UTILS = Path(__file__).resolve().parent.parent / "utils"
+UTILS_DIR = Path(os.environ.get("AIBACLAUDEPROMPTS_UTILS_DIR", _DEFAULT_UTILS))
+if not (UTILS_DIR / "claude_find_sesion_id.py").exists():
+    raise RuntimeError(
+        f"claude_*.py scripts not found at {UTILS_DIR}. "
+        f"Set AIBACLAUDEPROMPTS_UTILS_DIR to override."
+    )
+if str(UTILS_DIR) not in sys.path:
+    sys.path.insert(0, str(UTILS_DIR))
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+import claude_find_sesion_id as finder
+import claude_save_prompt_context as ctx_mod
+import claude_save_prompt_costs as cost_mod
+import claude_session_propmts_and_cost_and_context as combined_mod
+
+
+APP_VERSION = os.environ.get("VERSION", "0.1.0")
+
+app = FastAPI(title="aibaclaudeprompts backend", version=APP_VERSION)
+
+# Expo web dev server runs on :8081 by default; allow anything in dev.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+def _project_by_name(name: str) -> Path:
+    for p in finder.get_projects():
+        if p.name == name:
+            return p
+    raise HTTPException(status_code=404, detail=f"Project not found: {name}")
+
+
+def _session_by_id(session_id: str) -> dict:
+    f = combined_mod.find_session_file(session_id)
+    if f is None:
+        raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
+    return {
+        "session_id": session_id,
+        "session_name": finder.read_session_name(f) or "<no session name>",
+        "file": str(f),
+    }
+
+
+def _file_meta(p: Path) -> dict:
+    st = p.stat()
+    return {
+        "name": p.name,
+        "path": str(p),
+        "size": st.st_size,
+        "mtime": st.st_mtime,
+    }
+
+
+_COST_SAVED_AT_RE = re.compile(r"^Saved at:\s*(\S+)\s*$", re.MULTILINE)
+
+
+def _cost_saved_at(cost_file: Path) -> float:
+    """Epoch-seconds save-time for a cost sidecar. Prefers the
+    ``Saved at: <ISO>`` header *only when* it carries an explicit
+    timezone (suffix ``Z`` or ``±HH:MM``), because Python's
+    ``.timestamp()`` interprets a naive ISO string in the *current*
+    process's local TZ — which silently skews by hours when the host
+    (e.g. Europe/Warsaw) saved the file and a UTC Docker container
+    parses it. For naive timestamps or a missing header line, falls
+    back to ``st_mtime``; on Linux Docker bind-mounts host mtimes are
+    preserved, so this is correct. Final fallback is 0.0. New saves
+    are written with explicit UTC (``+00:00``) by
+    ``cost_mod.save_cost_to_file`` so the content path is unambiguous
+    going forward."""
+    from datetime import datetime as _dt
+
+    try:
+        with cost_file.open("r", encoding="utf-8", errors="ignore") as fh:
+            head = fh.read(2048)
+        match = _COST_SAVED_AT_RE.search(head)
+        if match:
+            parsed = _dt.fromisoformat(match.group(1).replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                return parsed.timestamp()
+            # Naive ISO → ambiguous TZ; fall through to mtime instead
+            # of risking a multi-hour skew between host and container.
+    except (OSError, ValueError):
+        pass
+    try:
+        return cost_file.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _cost_file_meta(p: Path) -> dict:
+    """Like ``_file_meta`` but the ``mtime`` field reflects the cost
+    capture time from the file's ``Saved at:`` header (see
+    ``_cost_saved_at``). Used everywhere a cost sidecar's FileMeta is
+    returned to the UI so the displayed save-time matches the
+    stale-detection comparison point."""
+    meta = _file_meta(p)
+    meta["mtime"] = _cost_saved_at(p)
+    return meta
+
+
+def _count_user_prompts_after(jsonl_path: Path, after_ts: float) -> int:
+    """Count real user prompts in a .jsonl whose timestamp is later than
+    after_ts (epoch seconds). System-injected user blocks (content starting
+    with '<') are excluded, matching finder.extract_user_prompts."""
+    import json as _json
+    from datetime import datetime as _dt
+
+    count = 0
+    try:
+        with jsonl_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = _json.loads(line)
+                except _json.JSONDecodeError:
+                    continue
+                if obj.get("type") != "user":
+                    continue
+                ts_str = obj.get("timestamp")
+                if not isinstance(ts_str, str):
+                    continue
+                try:
+                    ts = _dt.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    continue
+                if ts <= after_ts:
+                    continue
+                text = finder.extract_text(obj.get("message", {}).get("content", ""))
+                if text and not text.lstrip().startswith("<"):
+                    count += 1
+    except OSError:
+        return 0
+    return count
+
+
+# ---------------------------------------------------------------------------
+# request models
+# ---------------------------------------------------------------------------
+
+def _compute_cost_staleness(session_file: Path, cost_file: Optional[Path]) -> dict:
+    """Shared staleness logic used by both the sessions list and the
+    cost endpoint, so saving /cost in the detail view immediately
+    clears the warning banner without waiting for a sessions reload."""
+    prompts_after_cost = 0
+    cost_missing = False
+    if cost_file is not None:
+        cost_mtime = _cost_saved_at(cost_file)
+        if cost_mtime > 0:
+            prompts_after_cost = _count_user_prompts_after(session_file, cost_mtime)
+    else:
+        # No cost ever saved: treat every real user prompt as "after cost"
+        # so the same > 1 threshold applies symmetrically.
+        prompts_after_cost = len(finder.extract_user_prompts(session_file))
+        cost_missing = prompts_after_cost > 1
+    return {
+        "prompts_after_cost": prompts_after_cost,
+        "cost_missing": cost_missing,
+        "cost_stale": cost_file is not None and prompts_after_cost > 1,
+    }
+
+
+def _enrich_with_cumulative(
+    files: list[dict],
+) -> tuple[list[dict], Optional[float]]:
+    """Compute per-capture cumulative cost across a chronological list of
+    cost sidecars.
+
+    Each saved ``/cost`` sidecar is treated as an independent
+    contribution: the cumulative at any point is simply the running sum
+    of every parsed raw total seen so far. This matches the user's
+    workflow where ``/cost`` is captured once per Claude session segment
+    (typically with ``/clear`` between captures), so each sidecar
+    already represents disjoint work and should be added unconditionally
+    — not collapsed into a same-or-higher follow-up.
+
+    ``segment_reset`` is informational only: it's True when this
+    capture's raw total is strictly less than the previous capture's
+    raw total, which means Claude's ``/cost`` was reset between
+    captures (``/clear``, ``/compact``, or a fresh process). The math
+    does not branch on it.
+
+    Each input dict must carry a ``total`` (float or None). The output
+    adds ``cumulative`` and ``segment_reset`` to each. Returns the
+    enriched list (same order) and the final cumulative total (None if
+    no file had a parseable total)."""
+    enriched: list[dict] = []
+    running = 0.0
+    prev_raw: Optional[float] = None
+    saw_any = False
+    for f in files:
+        raw = f.get("total")
+        out = dict(f)
+        if raw is None:
+            out["cumulative"] = round(running, 6) if saw_any else None
+            out["segment_reset"] = False
+            enriched.append(out)
+            continue
+        is_reset = prev_raw is not None and raw < prev_raw
+        running += raw
+        saw_any = True
+        out["cumulative"] = round(running, 6)
+        out["segment_reset"] = is_reset
+        prev_raw = raw
+        enriched.append(out)
+    final = round(running, 6) if saw_any else None
+    return enriched, final
+
+
+def _cumulative_cost_for_session(session: dict) -> Optional[float]:
+    """Cumulative cost for a session — running sum of every saved
+    /cost sidecar's parsed total (chronological by filename). Returns
+    None if no cost file has a parseable total. See
+    ``_enrich_with_cumulative`` for the rule."""
+    files = cost_mod.list_saved_cost_files(session)
+    if not files:
+        return None
+    parsed = [
+        {"total": combined_mod.parse_total_from_cost_file(p)} for p in files
+    ]
+    _, total = _enrich_with_cumulative(parsed)
+    return total
+
+
+class PasteBody(BaseModel):
+    text: str
+
+
+# ---------------------------------------------------------------------------
+# routes
+# ---------------------------------------------------------------------------
+
+@app.get("/health")
+def health() -> dict:
+    return {
+        "ok": True,
+        "version": APP_VERSION,
+        "claude_projects_dir": str(finder.CLAUDE_PROJECTS_DIR),
+        "claude_projects_dir_exists": finder.CLAUDE_PROJECTS_DIR.exists(),
+    }
+
+
+@app.get("/projects")
+def list_projects() -> list[dict]:
+    out = []
+    for p in finder.get_projects():
+        sessions = finder.get_sessions(p)
+        total = 0.0
+        any_cost = False
+        for s in sessions:
+            # Per-session cost is cumulative across ALL its cost sidecars
+            # (segment-summed), not just the latest raw value — see
+            # _enrich_with_cumulative for why.
+            cum = _cumulative_cost_for_session(s)
+            if cum is not None:
+                total += cum
+                any_cost = True
+        out.append(
+            {
+                "name": p.name,
+                "display": finder.project_display_name(p),
+                "path": str(p),
+                "session_count": len(sessions),
+                "cost": round(total, 6) if any_cost else None,
+            }
+        )
+    return out
+
+
+@app.get("/projects/{project_name}/sessions")
+def list_sessions(project_name: str) -> list[dict]:
+    project = _project_by_name(project_name)
+    sessions = finder.get_sessions(project)
+    for s in sessions:
+        session_file = Path(s["file"])
+        cost_file = combined_mod._find_latest_sidecar(session_file, "cost")
+        s["cost"] = _cumulative_cost_for_session(s)
+        try:
+            s["mtime"] = session_file.stat().st_mtime
+        except OSError:
+            s["mtime"] = 0.0
+        # Allow one trailing prompt after /cost (the user's "bye"/exit
+        # line). Two or more means real work happened post-capture → cost
+        # is stale. Same threshold applies symmetrically when no cost has
+        # ever been saved (cost_missing).
+        s.update(_compute_cost_staleness(session_file, cost_file))
+    return sessions
+
+
+@app.get("/sessions/{session_id}")
+def get_session(session_id: str) -> dict:
+    return _session_by_id(session_id)
+
+
+# ── prompts ────────────────────────────────────────────────────────────────
+
+@app.get("/sessions/{session_id}/prompts")
+def get_prompts(session_id: str) -> dict:
+    session = _session_by_id(session_id)
+    prompts = finder.extract_user_prompts(Path(session["file"]))
+    saved = finder.list_saved_prompt_files(session)
+    return {
+        "session_id": session_id,
+        "prompts": prompts,
+        "saved_files": [_file_meta(p) for p in saved],
+    }
+
+
+@app.post("/sessions/{session_id}/prompts/save")
+def save_prompts(session_id: str) -> dict:
+    session = _session_by_id(session_id)
+    try:
+        out = finder.save_prompts_to_file(session)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
+    return {"saved": _file_meta(out)}
+
+
+# ── cost ───────────────────────────────────────────────────────────────────
+
+@app.get("/sessions/{session_id}/cost")
+def get_cost(session_id: str) -> dict:
+    session = _session_by_id(session_id)
+    saved = cost_mod.list_saved_cost_files(session)
+    latest = combined_mod._find_latest_sidecar(Path(session["file"]), "cost")
+
+    saved_files = []
+    for p in saved:
+        meta = _cost_file_meta(p)
+        meta["total"] = combined_mod.parse_total_from_cost_file(p)
+        saved_files.append(meta)
+    saved_files, total = _enrich_with_cumulative(saved_files)
+
+    staleness = _compute_cost_staleness(Path(session["file"]), latest)
+
+    return {
+        "session_id": session_id,
+        "latest": _cost_file_meta(latest) if latest else None,
+        "total": total,
+        "saved_files": saved_files,
+        **staleness,
+    }
+
+
+@app.post("/sessions/{session_id}/cost/save")
+def save_cost(session_id: str, body: PasteBody) -> dict:
+    session = _session_by_id(session_id)
+    text = body.text or ""
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="Empty paste")
+    parsed = cost_mod.parse_total_cost(text)
+    try:
+        out = cost_mod.save_cost_to_file(session, text, parsed)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
+    return {
+        "saved": _cost_file_meta(out),
+        "parsed_total": float(parsed.replace(",", "")) if parsed else None,
+    }
+
+
+# ── context ────────────────────────────────────────────────────────────────
+
+@app.get("/sessions/{session_id}/context")
+def get_context(session_id: str) -> dict:
+    session = _session_by_id(session_id)
+    saved = ctx_mod.list_saved_context_files(session)
+    latest = combined_mod._find_latest_sidecar(Path(session["file"]), "context")
+    usage = None
+    if latest is not None:
+        usage = combined_mod.parse_usage_from_context_file(latest)
+    return {
+        "session_id": session_id,
+        "latest": _file_meta(latest) if latest else None,
+        "usage": usage,
+        "saved_files": [_file_meta(p) for p in saved],
+    }
+
+
+@app.post("/sessions/{session_id}/context/save")
+def save_context(session_id: str, body: PasteBody) -> dict:
+    session = _session_by_id(session_id)
+    text = body.text or ""
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="Empty paste")
+    usage = ctx_mod.parse_token_usage(text)
+    try:
+        out = ctx_mod.save_context_to_file(session, text, usage)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
+    return {"saved": _file_meta(out), "parsed_usage": usage}
+
+
+# ── combined ───────────────────────────────────────────────────────────────
+
+@app.get("/sessions/{session_id}/combined")
+def get_combined(session_id: str) -> dict:
+    session = _session_by_id(session_id)
+    session_file = Path(session["file"])
+    prompts = finder.extract_user_prompts(session_file)
+
+    cost_file = combined_mod._find_latest_sidecar(session_file, "cost")
+    if cost_file is None:
+        total = 0.0
+        cost_source = None
+    else:
+        cum = _cumulative_cost_for_session(session)
+        total = cum if cum is not None else 0.0
+        cost_source = str(cost_file)
+
+    context_file = combined_mod._find_latest_sidecar(session_file, "context")
+    if context_file is None:
+        context_usage = None
+        context_source = None
+    else:
+        context_usage = combined_mod.parse_usage_from_context_file(context_file)
+        context_source = str(context_file)
+
+    return {
+        "session_id": session_id,
+        "session_name": session["session_name"],
+        "prompts": prompts,
+        "total": round(total, 6),
+        "cost_source": cost_source,
+        "context": context_usage,
+        "context_source": context_source,
+    }
+
+
+# ── raw file fetch (so the UI can show the saved sidecar contents) ────────
+
+@app.get("/files/read")
+def read_file(path: str) -> dict:
+    """Read a saved sidecar file. Restricted to ~/.claude/projects/ to avoid
+    turning this into an arbitrary file-read endpoint."""
+    p = Path(path).resolve()
+    root = finder.CLAUDE_PROJECTS_DIR.resolve()
+    try:
+        p.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Path outside Claude projects dir") from exc
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return {"path": str(p), "content": p.read_text(encoding="utf-8", errors="ignore")}
+
+
+# ---------------------------------------------------------------------------
+# static frontend (Docker / production)
+# ---------------------------------------------------------------------------
+# In dev the frontend runs separately on :8081. In the Docker image we copy
+# the built Expo web bundle into AIBACLAUDEPROMPTS_FRONTEND_DIST and serve
+# it from the same origin so there's only one port to expose. Mounted last
+# so the API routes above still match first; this is the fall-through.
+_FRONTEND_DIST = os.environ.get("AIBACLAUDEPROMPTS_FRONTEND_DIST")
+if _FRONTEND_DIST and Path(_FRONTEND_DIST).is_dir():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=_FRONTEND_DIST, html=True), name="frontend")
+    log.info("Mounted frontend bundle at / from %s", _FRONTEND_DIST)

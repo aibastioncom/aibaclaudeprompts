@@ -1,0 +1,11 @@
+node_modules/
+.expo/
+dist/
+web-build/
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.local
+.DS_Store
+DOCKER.md
