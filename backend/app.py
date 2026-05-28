@@ -42,7 +42,7 @@ import claude_save_prompt_costs as cost_mod
 import claude_session_propmts_and_cost_and_context as combined_mod
 
 
-APP_VERSION = os.environ.get("VERSION", "0.1.0")
+APP_VERSION = os.environ.get("VERSION", "0.2.0")
 
 app = FastAPI(title="aibaclaudeprompts backend", version=APP_VERSION)
 
