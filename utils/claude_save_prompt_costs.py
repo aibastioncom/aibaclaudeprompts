@@ -58,6 +58,7 @@ def save_cost_to_file(
     session: dict,
     raw_text: str,
     total_cost: Optional[str],
+    segment_reset: bool = False,
 ) -> Path:
     session_file = Path(session["file"])
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -79,6 +80,14 @@ def save_cost_to_file(
             f.write(f"Total cost (parsed): ${total_cost}\n")
         else:
             f.write("Total cost (parsed): <not found>\n")
+        # Marks this capture as a fresh session segment so the backend
+        # counts its full total (not the delta vs the prior capture).
+        # Used when the session was reset behind an *ascending* cost —
+        # a hidden reset the cost-drop heuristic can't see. Absence of
+        # this line means "auto" (older files keep working). See
+        # _enrich_with_cumulative in aibaclaudeprompts/backend/app.py.
+        if segment_reset:
+            f.write("Segment: reset\n")
         f.write("=" * 80 + "\n\n")
         f.write(raw_text.rstrip() + "\n")
 

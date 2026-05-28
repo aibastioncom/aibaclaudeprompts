@@ -26,13 +26,9 @@ log = logging.getLogger("aibaclaudeprompts")
 # Make the in-project utils/ directory importable so we can reuse the
 # four claude_*.py scripts without copy-pasting their logic.
 # Layout:  aibaclaudeprompts/backend/app.py  →  aibaclaudeprompts/utils/
-_DEFAULT_UTILS = Path(__file__).resolve().parent.parent / "utils"
-UTILS_DIR = Path(os.environ.get("AIBACLAUDEPROMPTS_UTILS_DIR", _DEFAULT_UTILS))
+UTILS_DIR = Path(__file__).resolve().parent.parent / "utils"
 if not (UTILS_DIR / "claude_find_sesion_id.py").exists():
-    raise RuntimeError(
-        f"claude_*.py scripts not found at {UTILS_DIR}. "
-        f"Set AIBACLAUDEPROMPTS_UTILS_DIR to override."
-    )
+    raise RuntimeError(f"claude_*.py scripts not found at {UTILS_DIR}.")
 if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 
@@ -176,6 +172,45 @@ def _count_user_prompts_after(jsonl_path: Path, after_ts: float) -> int:
     return count
 
 
+def _session_resumed_after(jsonl_path: Path, after_ts: float) -> bool:
+    """True when the session was resumed (a fresh Claude process re-opened
+    it) after after_ts (epoch seconds). The signal is the synthetic line
+    Claude Code injects on resume: an ``assistant`` message whose
+    ``model`` is ``<synthetic>``. A resume is when ``/cost`` can silently
+    restart at $0 behind an ascending total, so the UI uses this to hint
+    the user to mark the next capture as a fresh segment."""
+    import json as _json
+    from datetime import datetime as _dt
+
+    try:
+        with jsonl_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = _json.loads(line)
+                except _json.JSONDecodeError:
+                    continue
+                if obj.get("type") != "assistant":
+                    continue
+                msg = obj.get("message")
+                if not isinstance(msg, dict) or msg.get("model") != "<synthetic>":
+                    continue
+                ts_str = obj.get("timestamp")
+                if not isinstance(ts_str, str):
+                    continue
+                try:
+                    ts = _dt.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    continue
+                if ts > after_ts:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 # ---------------------------------------------------------------------------
 # request models
 # ---------------------------------------------------------------------------
@@ -208,41 +243,55 @@ def _enrich_with_cumulative(
     """Compute per-capture cumulative cost across a chronological list of
     cost sidecars.
 
-    Each saved ``/cost`` sidecar is treated as an independent
-    contribution: the cumulative at any point is simply the running sum
-    of every parsed raw total seen so far. This matches the user's
-    workflow where ``/cost`` is captured once per Claude session segment
-    (typically with ``/clear`` between captures), so each sidecar
-    already represents disjoint work and should be added unconditionally
-    — not collapsed into a same-or-higher follow-up.
+    Claude's ``/cost`` reports the *cumulative* total for a continuous
+    session — each capture already includes everything spent before it.
+    So within a continuous run only the *increase* is new spend: a
+    capture whose raw total is ``>=`` the previous one contributes just
+    the delta ``raw - prev_raw``. The first capture, and any capture
+    whose raw total *dropped* vs the previous one (a session reset via
+    ``/clear``, ``/compact``, or a fresh process — ``/cost`` counts from
+    ~0 again), starts a fresh segment and contributes its full raw
+    value. The result equals the sum of each continuous segment's final
+    value.
 
-    ``segment_reset`` is informational only: it's True when this
-    capture's raw total is strictly less than the previous capture's
-    raw total, which means Claude's ``/cost`` was reset between
-    captures (``/clear``, ``/compact``, or a fresh process). The math
-    does not branch on it.
+    Two things make a capture start a fresh segment (full raw rather than
+    delta): the cost *dropped* vs the previous capture (``segment_reset``,
+    auto-detected), or the user explicitly marked it (``forced_reset``,
+    from the ``Segment: reset`` sidecar header). The latter covers a reset
+    hidden behind an *ascending* cost — a fresh process restarted ``/cost``
+    at ~0 but the new total still reads higher than the last capture, so a
+    cost-drop is never visible.
 
-    Each input dict must carry a ``total`` (float or None). The output
-    adds ``cumulative`` and ``segment_reset`` to each. Returns the
-    enriched list (same order) and the final cumulative total (None if
-    no file had a parseable total)."""
+    Each input dict must carry a ``total`` (float or None) and may carry
+    ``forced_reset`` (bool). The output adds ``cumulative``,
+    ``segment_reset`` (cost dropped), and ``forced_reset`` (user-marked)
+    to each. Returns the enriched list (same order) and the final
+    cumulative total (None if no file had a parseable total)."""
     enriched: list[dict] = []
     running = 0.0
     prev_raw: Optional[float] = None
     saw_any = False
     for f in files:
         raw = f.get("total")
+        forced = bool(f.get("forced_reset"))
         out = dict(f)
         if raw is None:
             out["cumulative"] = round(running, 6) if saw_any else None
             out["segment_reset"] = False
+            out["forced_reset"] = forced
             enriched.append(out)
             continue
-        is_reset = prev_raw is not None and raw < prev_raw
-        running += raw
+        dropped = prev_raw is not None and raw < prev_raw
+        is_reset = forced or dropped
+        # First capture or a reset (auto-detected drop, or user-marked
+        # fresh segment) contributes its full raw; a continuous capture
+        # only adds its increase since /cost is already cumulative.
+        contribution = raw if (prev_raw is None or is_reset) else raw - prev_raw
+        running += contribution
         saw_any = True
         out["cumulative"] = round(running, 6)
-        out["segment_reset"] = is_reset
+        out["segment_reset"] = dropped
+        out["forced_reset"] = forced
         prev_raw = raw
         enriched.append(out)
     final = round(running, 6) if saw_any else None
@@ -250,15 +299,20 @@ def _enrich_with_cumulative(
 
 
 def _cumulative_cost_for_session(session: dict) -> Optional[float]:
-    """Cumulative cost for a session — running sum of every saved
-    /cost sidecar's parsed total (chronological by filename). Returns
-    None if no cost file has a parseable total. See
-    ``_enrich_with_cumulative`` for the rule."""
+    """Cumulative cost for a session — segment-summed across every saved
+    /cost sidecar (chronological by filename): the increase within a
+    continuous run, the full raw after a reset. Returns None if no cost
+    file has a parseable total. See ``_enrich_with_cumulative`` for the
+    rule."""
     files = cost_mod.list_saved_cost_files(session)
     if not files:
         return None
     parsed = [
-        {"total": combined_mod.parse_total_from_cost_file(p)} for p in files
+        {
+            "total": combined_mod.parse_total_from_cost_file(p),
+            "forced_reset": combined_mod.parse_segment_reset_from_cost_file(p),
+        }
+        for p in files
     ]
     _, total = _enrich_with_cumulative(parsed)
     return total
@@ -266,6 +320,10 @@ def _cumulative_cost_for_session(session: dict) -> Optional[float]:
 
 class PasteBody(BaseModel):
     text: str
+    # Cost-save only: mark this capture as a fresh session segment so its
+    # full total is counted (a reset hidden behind an ascending cost).
+    # Ignored by the prompts/context save endpoints that reuse this model.
+    segment_reset: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -290,8 +348,9 @@ def list_projects() -> list[dict]:
         total = 0.0
         any_cost = False
         for s in sessions:
-            # Per-session cost is cumulative across ALL its cost sidecars
-            # (segment-summed), not just the latest raw value — see
+            # Per-session cost is segment-summed across ALL its cost
+            # sidecars (delta within a continuous run, full raw after a
+            # reset), not just the latest raw value — see
             # _enrich_with_cumulative for why.
             cum = _cumulative_cost_for_session(s)
             if cum is not None:
@@ -370,16 +429,27 @@ def get_cost(session_id: str) -> dict:
     for p in saved:
         meta = _cost_file_meta(p)
         meta["total"] = combined_mod.parse_total_from_cost_file(p)
+        meta["forced_reset"] = combined_mod.parse_segment_reset_from_cost_file(p)
         saved_files.append(meta)
     saved_files, total = _enrich_with_cumulative(saved_files)
 
     staleness = _compute_cost_staleness(Path(session["file"]), latest)
+
+    # Hint the UI to suggest the "fresh segment" checkbox: was the session
+    # resumed (a fresh process) since the latest capture? That's when
+    # /cost can silently restart at $0 behind an ascending total.
+    resumed_since_latest = False
+    if latest is not None:
+        resumed_since_latest = _session_resumed_after(
+            Path(session["file"]), _cost_saved_at(latest)
+        )
 
     return {
         "session_id": session_id,
         "latest": _cost_file_meta(latest) if latest else None,
         "total": total,
         "saved_files": saved_files,
+        "resumed_since_latest": resumed_since_latest,
         **staleness,
     }
 
@@ -392,7 +462,9 @@ def save_cost(session_id: str, body: PasteBody) -> dict:
         raise HTTPException(status_code=400, detail="Empty paste")
     parsed = cost_mod.parse_total_cost(text)
     try:
-        out = cost_mod.save_cost_to_file(session, text, parsed)
+        out = cost_mod.save_cost_to_file(
+            session, text, parsed, segment_reset=body.segment_reset
+        )
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
     return {

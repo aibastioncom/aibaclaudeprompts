@@ -16,6 +16,9 @@ from claude_find_sesion_id import (
 
 PARSED_COST_RE = re.compile(r"Total cost \(parsed\):\s*\$?([\d.,]+)", re.IGNORECASE)
 RAW_COST_RE = re.compile(r"Total cost:\s*\$?([\d.,]+)", re.IGNORECASE)
+# Header line written by save_cost_to_file when the user marks a capture
+# as a fresh session segment (a reset hidden behind an ascending cost).
+SEGMENT_RESET_RE = re.compile(r"^Segment:\s*reset\s*$", re.IGNORECASE | re.MULTILINE)
 
 PARSED_CONTEXT_RE = re.compile(
     r"Tokens \(parsed\):\s*([\d.]+\s*[kKmM]?)\s*/\s*([\d.]+\s*[kKmM]?)\s*\((\d+)\s*%\)",
@@ -66,6 +69,18 @@ def parse_total_from_cost_file(cost_file: Path) -> float | None:
         except ValueError:
             continue
     return None
+
+
+def parse_segment_reset_from_cost_file(cost_file: Path) -> bool:
+    """True when a cost sidecar carries the ``Segment: reset`` header,
+    meaning the user marked it as a fresh session segment so its full
+    total is counted (not the delta vs the prior capture). Absent header
+    → False (auto behavior; all older files)."""
+    try:
+        text = cost_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return SEGMENT_RESET_RE.search(text) is not None
 
 
 def parse_usage_from_context_file(context_file: Path) -> dict | None:

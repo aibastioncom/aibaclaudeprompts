@@ -9,8 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `claude_save_prompt_context.py`, `claude_session_propmts_and_cost_and_context.py`)
 in the `utils/` directory do the real work — parsing prompts, costs,
 context. `backend/app.py` adds `utils/` to `sys.path` and imports the
-modules; no copy-pasted logic and no fork. Override the directory with
-`AIBACLAUDEPROMPTS_UTILS_DIR` env var if you need to relocate it.
+modules; no copy-pasted logic and no fork.
 
 These four scripts originally lived in a sibling `aibautils/` repo (and
 still do — `video_script_writer.py` lives there). This project copied them
@@ -34,11 +33,42 @@ pasted `/cost` output (`Total cost: $X.XX`). The .jsonl-based estimate
 that used to exist was unreliable and was removed upstream.
 
 **Cost rollups happen in the backend, not the frontend.** `/projects`
-returns each project's `cost` (sum of every session's latest parsed
+returns each project's `cost` (sum of every session's consolidated
 cost) and `session_count`. `/projects/{name}/sessions` returns per
-session: `cost` (parsed total), `mtime` (jsonl mtime), `cost_stale`,
-and `prompts_after_cost`. The UI just renders these — don't recompute
-sums on the client.
+session: `cost` (consolidated total), `mtime` (jsonl mtime),
+`cost_stale`, and `prompts_after_cost`. The UI just renders these —
+don't recompute sums on the client.
+
+**Cost consolidation is delta-within-segment, full-after-reset.**
+`/cost` reports the *cumulative* total for a continuous session, so a
+session's consolidated cost is **not** a plain sum of its captures. In
+`_enrich_with_cumulative` (the single source of truth — every rollup
+flows through it) each capture contributes only its *increase* over the
+previous capture (`raw - prev_raw`) while the session is continuous;
+the first capture, and any capture whose raw total *dropped* vs the
+previous (a reset → `segment_reset: True`), contributes its full raw
+value as a fresh segment. The result equals the sum of each continuous
+segment's final value. Captures are fed in chronological order
+(`list_saved_cost_files` sorts by `..._cost_YYYYMMDD_HHMMSS.txt`
+filename), which the delta rule relies on.
+
+**Hidden resets: the `Segment: reset` marker.** A reset is only
+auto-detectable when `/cost` *drops*. When the session is resumed (a
+fresh Claude process) the counter restarts at ~0 but the next capture
+can still read *higher* than the last — a reset hidden behind an
+ascending cost, invisible to the drop heuristic. So a capture can be
+manually marked a fresh segment: `cost_mod.save_cost_to_file(...,
+segment_reset=True)` writes a `Segment: reset` header line,
+`combined_mod.parse_segment_reset_from_cost_file` reads it back, and
+`_enrich_with_cumulative` treats a `forced_reset` capture as full-raw
+(it carries both `segment_reset` = cost-dropped and `forced_reset` =
+user-marked; either forces full-raw). The UI exposes this as a
+checkbox next to "Save /cost". To help the user notice when to tick
+it, `_session_resumed_after` scans the .jsonl for the synthetic resume
+line Claude Code injects on resume (an `assistant` message with
+`model == "<synthetic>"`) after the latest capture, surfaced as
+`resumed_since_latest` on `/sessions/{sid}/cost`. Detection only
+*hints*; it never changes the math on its own.
 
 **Stale-cost detection compares prompt counts, not file mtimes.** A
 session is flagged `cost_stale` when more than **1** user prompt
