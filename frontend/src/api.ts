@@ -39,6 +39,10 @@ export type CostFileMeta = FileMeta & {
   // True when this capture's raw total dropped below the prior peak,
   // meaning Claude's session was reset between captures.
   segment_reset: boolean;
+  // True when the user marked this capture as a fresh segment (the
+  // "Segment: reset" sidecar header) — counted in full, used for a
+  // reset hidden behind an ascending cost.
+  forced_reset: boolean;
 };
 
 export type ContextUsage = {
@@ -89,14 +93,18 @@ export const api = {
       latest: FileMeta | null;
       total: number | null;
       saved_files: CostFileMeta[];
+      resumed_since_latest: boolean;
       cost_stale: boolean;
       cost_missing: boolean;
       prompts_after_cost: number;
     }>(`/sessions/${sid}/cost`),
-  saveCost: (sid: string, text: string) =>
+  saveCost: (sid: string, text: string, segmentReset = false) =>
     request<{ saved: FileMeta; parsed_total: number | null }>(
       `/sessions/${sid}/cost/save`,
-      { method: 'POST', body: JSON.stringify({ text }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, segment_reset: segmentReset }),
+      },
     ),
 
   getContext: (sid: string) =>

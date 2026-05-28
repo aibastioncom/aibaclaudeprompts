@@ -52,6 +52,24 @@ segment's final value. Captures are fed in chronological order
 (`list_saved_cost_files` sorts by `..._cost_YYYYMMDD_HHMMSS.txt`
 filename), which the delta rule relies on.
 
+**Hidden resets: the `Segment: reset` marker.** A reset is only
+auto-detectable when `/cost` *drops*. When the session is resumed (a
+fresh Claude process) the counter restarts at ~0 but the next capture
+can still read *higher* than the last — a reset hidden behind an
+ascending cost, invisible to the drop heuristic. So a capture can be
+manually marked a fresh segment: `cost_mod.save_cost_to_file(...,
+segment_reset=True)` writes a `Segment: reset` header line,
+`combined_mod.parse_segment_reset_from_cost_file` reads it back, and
+`_enrich_with_cumulative` treats a `forced_reset` capture as full-raw
+(it carries both `segment_reset` = cost-dropped and `forced_reset` =
+user-marked; either forces full-raw). The UI exposes this as a
+checkbox next to "Save /cost". To help the user notice when to tick
+it, `_session_resumed_after` scans the .jsonl for the synthetic resume
+line Claude Code injects on resume (an `assistant` message with
+`model == "<synthetic>"`) after the latest capture, surfaced as
+`resumed_since_latest` on `/sessions/{sid}/cost`. Detection only
+*hints*; it never changes the math on its own.
+
 **Stale-cost detection compares prompt counts, not file mtimes.** A
 session is flagged `cost_stale` when more than **1** user prompt
 (`type:"user"` in the .jsonl, content not starting with `<`, ISO

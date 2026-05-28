@@ -448,6 +448,12 @@ function CostTab({
   const [saved, setSaved] = useState<CostFileMeta[]>([]);
   const [paste, setPaste] = useState('');
   const [saving, setSaving] = useState(false);
+  // User-set: mark the pasted capture as a fresh segment (count its full
+  // total, not the delta). For a reset hidden behind an ascending cost.
+  const [segmentReset, setSegmentReset] = useState(false);
+  // Backend hint: the session was resumed (a fresh process) since the
+  // latest capture — when /cost can silently restart at $0.
+  const [resumedSinceLatest, setResumedSinceLatest] = useState(false);
   // Staleness flags come from /sessions/{sid}/cost so they refresh on
   // reloadKey bumps (e.g. right after a successful save). The session
   // prop's values are a stale snapshot from when the list was fetched —
@@ -464,6 +470,7 @@ function CostTab({
       setLatest(d.latest);
       setTotal(d.total);
       setSaved(d.saved_files);
+      setResumedSinceLatest(d.resumed_since_latest);
       setStaleFlags({
         cost_stale: d.cost_stale,
         cost_missing: d.cost_missing,
@@ -500,7 +507,7 @@ function CostTab({
     }
     setSaving(true);
     try {
-      const r = await api.saveCost(session.session_id, paste);
+      const r = await api.saveCost(session.session_id, paste, segmentReset);
       notify(
         'success',
         r.parsed_total != null
@@ -508,6 +515,7 @@ function CostTab({
           : `Saved (cost line not found)`,
       );
       setPaste('');
+      setSegmentReset(false);
       onAfterSave();
     } catch (e) {
       notify('error', String(e));
@@ -585,6 +593,21 @@ function CostTab({
         {validationError && (
           <Text style={styles.validationError}>{validationError}</Text>
         )}
+        {resumedSinceLatest && (
+          <View style={styles.resumeHint}>
+            <Text style={styles.resumeHintIcon}>⚠</Text>
+            <Text style={styles.resumeHintText}>
+              A session resume was detected since your last capture. If{' '}
+              <Mono>/cost</Mono> restarted at $0, tick "fresh segment" below so
+              this capture is counted in full, not as a continuation.
+            </Text>
+          </View>
+        )}
+        <Checkbox
+          checked={segmentReset}
+          onToggle={() => setSegmentReset((v) => !v)}
+          label="Fresh segment — count full amount (session was reset since last capture)"
+        />
         <View style={styles.actions}>
           <Button
             label="Save /cost"
@@ -627,7 +650,7 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
   });
   const rows = [...chrono].reverse();
   const showHistory = files.length > 1;
-  const anyReset = files.some((f) => f.segment_reset);
+  const anyReset = files.some((f) => f.segment_reset || f.forced_reset);
 
   return (
     <Card
@@ -659,6 +682,21 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
                 </Text>
               </View>
             )}
+            {f.forced_reset && !f.segment_reset && (
+              <View style={styles.resetBanner}>
+                <View style={styles.resetRule} />
+                <Text style={styles.resetTitle}>
+                  Marked as a fresh segment
+                </Text>
+                <Text style={styles.resetBody}>
+                  You marked this capture as a fresh session — its full
+                  ${(f.total ?? 0).toFixed(4)} is counted, not the increase
+                  over the prior capture. Use this when the session was reset
+                  behind a rising <Mono>/cost</Mono> (a resume that restarted
+                  the counter at $0 without the total dropping).
+                </Text>
+              </View>
+            )}
             <View style={styles.historyRow}>
               <View style={styles.historyMain}>
                 <View style={styles.historyHead}>
@@ -668,6 +706,9 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
                   )}
                   {f.segment_reset && (
                     <Text style={styles.historyResetBadge}>RESET</Text>
+                  )}
+                  {f.forced_reset && !f.segment_reset && (
+                    <Text style={styles.historyResetBadge}>FRESH</Text>
                   )}
                 </View>
                 <Text style={styles.filePath} selectable>
@@ -939,6 +980,31 @@ function SavedFilesCard({
 
 function Mono({ children }: { children: React.ReactNode }) {
   return <Text style={styles.inlineMono}>{children}</Text>;
+}
+
+function Checkbox({
+  checked,
+  onToggle,
+  label,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  label: string;
+}) {
+  return (
+    <Pressable
+      onPress={onToggle}
+      style={(state: any) => [
+        styles.checkboxRow,
+        state.hovered && { borderColor: theme.colors.accent },
+      ]}
+    >
+      <View style={[styles.checkboxBox, checked && styles.checkboxBoxChecked]}>
+        {checked && <Text style={styles.checkboxTick}>✓</Text>}
+      </View>
+      <Text style={styles.checkboxLabel}>{label}</Text>
+    </Pressable>
+  );
 }
 
 function fmtBytes(n: number): string {
@@ -1225,4 +1291,53 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
+
+  resumeHint: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: theme.spacing.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.warning,
+    borderLeftWidth: 4,
+    borderLeftColor: theme.colors.warning,
+    backgroundColor: theme.colors.panel,
+    padding: theme.spacing.sm,
+    borderRadius: theme.radius.sm,
+    marginTop: theme.spacing.sm,
+  } as any,
+  resumeHintIcon: { color: theme.colors.warning, fontSize: 16, lineHeight: 18 },
+  resumeHintText: {
+    flex: 1,
+    color: theme.colors.text,
+    fontSize: 12,
+    lineHeight: 17,
+  } as any,
+
+  checkboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.sm,
+    paddingVertical: theme.spacing.sm,
+    paddingHorizontal: theme.spacing.md,
+    marginTop: theme.spacing.sm,
+  } as any,
+  checkboxBox: {
+    width: 18,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.inputBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  } as any,
+  checkboxBoxChecked: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  checkboxTick: { color: '#fff', fontSize: 12, fontWeight: '700', lineHeight: 14 },
+  checkboxLabel: { flex: 1, color: theme.colors.text, fontSize: 12 } as any,
 });
