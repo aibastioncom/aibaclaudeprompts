@@ -652,8 +652,10 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
                   Claude's <Mono>/cost</Mono> dropped here (${(f.total ?? 0).toFixed(4)}{' '}
                   vs the prior capture) — the session was reset
                   (<Mono>/clear</Mono>, <Mono>/compact</Mono>, or a fresh
-                  process). Every capture is added to the cumulative
-                  regardless, so the total continues to grow.
+                  process). This starts a fresh segment, so its full total
+                  is added to the cumulative; continuous captures only add
+                  their increase since <Mono>/cost</Mono> is already
+                  cumulative within a session.
                 </Text>
               </View>
             )}

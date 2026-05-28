@@ -204,19 +204,21 @@ def _enrich_with_cumulative(
     """Compute per-capture cumulative cost across a chronological list of
     cost sidecars.
 
-    Each saved ``/cost`` sidecar is treated as an independent
-    contribution: the cumulative at any point is simply the running sum
-    of every parsed raw total seen so far. This matches the user's
-    workflow where ``/cost`` is captured once per Claude session segment
-    (typically with ``/clear`` between captures), so each sidecar
-    already represents disjoint work and should be added unconditionally
-    — not collapsed into a same-or-higher follow-up.
+    Claude's ``/cost`` reports the *cumulative* total for a continuous
+    session — each capture already includes everything spent before it.
+    So within a continuous run only the *increase* is new spend: a
+    capture whose raw total is ``>=`` the previous one contributes just
+    the delta ``raw - prev_raw``. The first capture, and any capture
+    whose raw total *dropped* vs the previous one (a session reset via
+    ``/clear``, ``/compact``, or a fresh process — ``/cost`` counts from
+    ~0 again), starts a fresh segment and contributes its full raw
+    value. The result equals the sum of each continuous segment's final
+    value.
 
-    ``segment_reset`` is informational only: it's True when this
-    capture's raw total is strictly less than the previous capture's
-    raw total, which means Claude's ``/cost`` was reset between
-    captures (``/clear``, ``/compact``, or a fresh process). The math
-    does not branch on it.
+    ``segment_reset`` *drives* the math: it's True when this capture's
+    raw total is strictly less than the previous capture's raw total,
+    and a reset (or the first capture) is what makes the contribution
+    the full raw rather than the delta.
 
     Each input dict must carry a ``total`` (float or None). The output
     adds ``cumulative`` and ``segment_reset`` to each. Returns the
@@ -235,7 +237,11 @@ def _enrich_with_cumulative(
             enriched.append(out)
             continue
         is_reset = prev_raw is not None and raw < prev_raw
-        running += raw
+        # First capture or a reset starts a fresh segment (full raw);
+        # a continuous capture only adds its increase since /cost is
+        # already cumulative within a session.
+        contribution = raw if (prev_raw is None or is_reset) else raw - prev_raw
+        running += contribution
         saw_any = True
         out["cumulative"] = round(running, 6)
         out["segment_reset"] = is_reset
@@ -246,10 +252,11 @@ def _enrich_with_cumulative(
 
 
 def _cumulative_cost_for_session(session: dict) -> Optional[float]:
-    """Cumulative cost for a session — running sum of every saved
-    /cost sidecar's parsed total (chronological by filename). Returns
-    None if no cost file has a parseable total. See
-    ``_enrich_with_cumulative`` for the rule."""
+    """Cumulative cost for a session — segment-summed across every saved
+    /cost sidecar (chronological by filename): the increase within a
+    continuous run, the full raw after a reset. Returns None if no cost
+    file has a parseable total. See ``_enrich_with_cumulative`` for the
+    rule."""
     files = cost_mod.list_saved_cost_files(session)
     if not files:
         return None
@@ -286,8 +293,9 @@ def list_projects() -> list[dict]:
         total = 0.0
         any_cost = False
         for s in sessions:
-            # Per-session cost is cumulative across ALL its cost sidecars
-            # (segment-summed), not just the latest raw value — see
+            # Per-session cost is segment-summed across ALL its cost
+            # sidecars (delta within a continuous run, full raw after a
+            # reset), not just the latest raw value — see
             # _enrich_with_cumulative for why.
             cum = _cumulative_cost_for_session(s)
             if cum is not None:

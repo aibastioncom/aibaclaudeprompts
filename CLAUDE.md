@@ -33,11 +33,24 @@ pasted `/cost` output (`Total cost: $X.XX`). The .jsonl-based estimate
 that used to exist was unreliable and was removed upstream.
 
 **Cost rollups happen in the backend, not the frontend.** `/projects`
-returns each project's `cost` (sum of every session's latest parsed
+returns each project's `cost` (sum of every session's consolidated
 cost) and `session_count`. `/projects/{name}/sessions` returns per
-session: `cost` (parsed total), `mtime` (jsonl mtime), `cost_stale`,
-and `prompts_after_cost`. The UI just renders these — don't recompute
-sums on the client.
+session: `cost` (consolidated total), `mtime` (jsonl mtime),
+`cost_stale`, and `prompts_after_cost`. The UI just renders these —
+don't recompute sums on the client.
+
+**Cost consolidation is delta-within-segment, full-after-reset.**
+`/cost` reports the *cumulative* total for a continuous session, so a
+session's consolidated cost is **not** a plain sum of its captures. In
+`_enrich_with_cumulative` (the single source of truth — every rollup
+flows through it) each capture contributes only its *increase* over the
+previous capture (`raw - prev_raw`) while the session is continuous;
+the first capture, and any capture whose raw total *dropped* vs the
+previous (a reset → `segment_reset: True`), contributes its full raw
+value as a fresh segment. The result equals the sum of each continuous
+segment's final value. Captures are fed in chronological order
+(`list_saved_cost_files` sorts by `..._cost_YYYYMMDD_HHMMSS.txt`
+filename), which the delta rule relies on.
 
 **Stale-cost detection compares prompt counts, not file mtimes.** A
 session is flagged `cost_stale` when more than **1** user prompt
