@@ -7,7 +7,7 @@ in the same file and is only piped to `docker login` over stdin — never
 on argv or via an environment variable inherited by the build.
 
 The version tag defaults to the `VERSION` value in `.env`, falling back
-to `0.1.0`; `--version` on the CLI overrides both.
+to `0.2.0`; `--version` on the CLI overrides both.
 
 Usage:
     python docker_hub_deploy.py                  # use VERSION from .env
@@ -28,7 +28,7 @@ ENV_FILE = REPO_ROOT / ".env"
 IMAGE_NAME = "aibaclaudeprompts"
 BUILDER_NAME = "aibapromptsbuilder"
 DEFAULT_PLATFORM = "linux/amd64,linux/arm64"
-DEFAULT_VERSION = "0.1.0"
+DEFAULT_VERSION = "0.2.0"
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
