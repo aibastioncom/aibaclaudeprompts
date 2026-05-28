@@ -14,17 +14,34 @@ The four scripts in `utils/` do all the parsing:
 The frontend talks to a small FastAPI backend that imports those scripts
 as modules — no logic is duplicated.
 
+## Three ways to run it
+
+| # | How                                   | You get the UI at         | Best for                          |
+| - | ------------------------------------- | ------------------------- | --------------------------------- |
+| 1 | **Docker image from Docker Hub**      | <http://localhost:8765>   | just use it — no clone, no build   |
+| 2 | **Docker, built locally**             | <http://localhost:8765>   | running your own build             |
+| 3 | **Locally, from source**              | <http://localhost:8081>   | development / no Docker            |
+
+Jump to: [1 — Docker Hub](#1--run-with-docker-from-docker-hub) ·
+[2 — Docker (local build)](#2--run-with-docker-local-build) ·
+[3 — Local](#3--run-locally-from-source).
+
 ## Layout
 
 ```
 aibaclaudeprompts/
   utils/          the four claude_*.py scripts (imported by the backend)
   backend/        FastAPI app (uvicorn)              — port 8765
-  frontend/       Expo + React Native Web            — port 8081
+  frontend/       Expo + React Native Web            — port 8081 (dev only)
 ```
 
-`backend/app.py` resolves `utils/` relative to itself. To override, set
-`AIBACLAUDEPROMPTS_UTILS_DIR=/path/to/utils` before launching uvicorn.
+The app you actually use is served on **8765**: the Docker image (and any
+run with `AIBACLAUDEPROMPTS_FRONTEND_DIST` set) builds the frontend into a
+static bundle and the backend serves it on the same port. Port **8081** is
+only the Expo hot-reload dev server (`npm run web`), used when developing
+the frontend from source — it is not part of running the app.
+
+`backend/app.py` resolves `utils/` relative to itself.
 
 ## What you can do in the UI
 
@@ -63,9 +80,9 @@ pattern.
 | GET    | `/sessions/{id}/combined`                | prompts + total + context                        |
 | GET    | `/files/read?path=`                      | read a saved sidecar (sandboxed)                 |
 
-## Run with Docker — pull from Docker Hub
+## 1 — Run with Docker (from Docker Hub)
 
-No clone, no build. Pulls a prebuilt image and starts it:
+No clone, no build. Pulls a prebuilt image and starts it; UI on 8765:
 
 ```sh
 docker run --rm -p 8765:8765 \
@@ -78,10 +95,14 @@ Image page: <https://hub.docker.com/r/aibastion/aibaclaudeprompts>.
 Pin to a specific release with `:0.1.0` instead of `:latest`. Then open
 <http://localhost:8765>.
 
-## Run with Docker — local build
+The same bind-mount, OS-specific quoting, stop, and Linux file-ownership
+notes from [option 2](#2--run-with-docker-local-build) apply here too.
 
-Builds a single image that serves the API and the frontend on the same
-port. Works the same on Windows, macOS, and Linux.
+## 2 — Run with Docker (local build)
+
+Builds a single image that serves the API **and** the frontend on the same
+port (8765) — no separate 8081 server. Works the same on Windows, macOS,
+and Linux.
 
 ### Build
 
@@ -133,7 +154,12 @@ removes the container — no separate `docker rm` needed.
 > On Linux, sidecar `.txt` files saved through the UI will be owned by
 > root unless you add `--user $(id -u):$(id -g)` to the run command.
 
-## Run the backend
+## 3 — Run locally (from source)
+
+No Docker. Run the backend and the frontend dev server in two terminals;
+the **UI lives on 8081**, the API on 8765.
+
+**Backend** (port 8765):
 
 ```sh
 cd aibaclaudeprompts/backend
@@ -142,12 +168,11 @@ python3 -m venv .venv          # only first time
 .venv/bin/uvicorn app:app --port 8765 --reload
 ```
 
-Open `http://127.0.0.1:8765/docs` for the auto-generated API docs.
+`http://127.0.0.1:8765/docs` has the auto-generated API docs. The backend
+reads / writes inside `~/.claude/projects/` only; `/files/read` is
+sandboxed to that directory.
 
-The backend reads / writes inside `~/.claude/projects/` only. The
-`/files/read` endpoint is sandboxed to that directory.
-
-## Run the frontend
+**Frontend** (port 8081, second terminal):
 
 ```sh
 cd aibaclaudeprompts/frontend
@@ -155,7 +180,9 @@ npm install                    # only first time
 npm run web                    # opens http://localhost:8081
 ```
 
-To point at a non-default backend URL, set `EXPO_PUBLIC_API_BASE`:
+Open <http://localhost:8081>. The Expo dev server hot-reloads and talks to
+the backend on 8765. To point at a non-default backend, set
+`EXPO_PUBLIC_API_BASE`:
 
 ```sh
 EXPO_PUBLIC_API_BASE=http://127.0.0.1:9000 npm run web
