@@ -26,13 +26,9 @@ log = logging.getLogger("aibaclaudeprompts")
 # Make the in-project utils/ directory importable so we can reuse the
 # four claude_*.py scripts without copy-pasting their logic.
 # Layout:  aibaclaudeprompts/backend/app.py  →  aibaclaudeprompts/utils/
-_DEFAULT_UTILS = Path(__file__).resolve().parent.parent / "utils"
-UTILS_DIR = Path(os.environ.get("AIBACLAUDEPROMPTS_UTILS_DIR", _DEFAULT_UTILS))
+UTILS_DIR = Path(__file__).resolve().parent.parent / "utils"
 if not (UTILS_DIR / "claude_find_sesion_id.py").exists():
-    raise RuntimeError(
-        f"claude_*.py scripts not found at {UTILS_DIR}. "
-        f"Set AIBACLAUDEPROMPTS_UTILS_DIR to override."
-    )
+    raise RuntimeError(f"claude_*.py scripts not found at {UTILS_DIR}.")
 if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 

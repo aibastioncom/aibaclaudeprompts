@@ -9,8 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `claude_save_prompt_context.py`, `claude_session_propmts_and_cost_and_context.py`)
 in the `utils/` directory do the real work — parsing prompts, costs,
 context. `backend/app.py` adds `utils/` to `sys.path` and imports the
-modules; no copy-pasted logic and no fork. Override the directory with
-`AIBACLAUDEPROMPTS_UTILS_DIR` env var if you need to relocate it.
+modules; no copy-pasted logic and no fork.
 
 These four scripts originally lived in a sibling `aibautils/` repo (and
 still do — `video_script_writer.py` lives there). This project copied them
