@@ -1,9 +1,14 @@
+import { version as pkgVersion } from '../package.json';
+
 export const API_BASE =
   (typeof process !== 'undefined' && process.env.EXPO_PUBLIC_API_BASE) ||
   'http://127.0.0.1:8765';
 
+// Single source of truth: frontend/package.json. EXPO_PUBLIC_VERSION can
+// still override at build time (e.g. CI), but normally we just track the
+// package version so the top bar never drifts on a release bump.
 export const VERSION =
-  (typeof process !== 'undefined' && process.env.EXPO_PUBLIC_VERSION) || '0.1.0';
+  (typeof process !== 'undefined' && process.env.EXPO_PUBLIC_VERSION) || pkgVersion;
 
 export type Project = {
   name: string;
