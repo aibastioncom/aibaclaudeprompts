@@ -63,12 +63,14 @@ segment_reset=True)` writes a `Segment: reset` header line,
 `_enrich_with_cumulative` treats a `forced_reset` capture as full-raw
 (it carries both `segment_reset` = cost-dropped and `forced_reset` =
 user-marked; either forces full-raw). The UI exposes this as a
-checkbox next to "Save /cost". To help the user notice when to tick
-it, `_session_resumed_after` scans the .jsonl for the synthetic resume
-line Claude Code injects on resume (an `assistant` message with
-`model == "<synthetic>"`) after the latest capture, surfaced as
-`resumed_since_latest` on `/sessions/{sid}/cost`. Detection only
-*hints*; it never changes the math on its own.
+checkbox next to "Save /cost"; ticking it is entirely the user's
+call — there is intentionally no auto-detection of a resume. (An
+earlier `resumed_since_latest` hint scanned the .jsonl for the
+synthetic `model == "<synthetic>"` line, but Claude Code injects that
+line routinely *within* a continuous session — after file-history
+snapshots and permission-mode/local-command events — so it had no
+reliable correlation to a fresh process and was removed. Claude Code
+writes no explicit resume marker.)
 
 **Stale-cost detection compares prompt counts, not file mtimes.** A
 session is flagged `cost_stale` when more than **1** user prompt

@@ -98,7 +98,6 @@ export const api = {
       latest: FileMeta | null;
       total: number | null;
       saved_files: CostFileMeta[];
-      resumed_since_latest: boolean;
       cost_stale: boolean;
       cost_missing: boolean;
       prompts_after_cost: number;

@@ -451,9 +451,6 @@ function CostTab({
   // User-set: mark the pasted capture as a fresh segment (count its full
   // total, not the delta). For a reset hidden behind an ascending cost.
   const [segmentReset, setSegmentReset] = useState(false);
-  // Backend hint: the session was resumed (a fresh process) since the
-  // latest capture — when /cost can silently restart at $0.
-  const [resumedSinceLatest, setResumedSinceLatest] = useState(false);
   // Staleness flags come from /sessions/{sid}/cost so they refresh on
   // reloadKey bumps (e.g. right after a successful save). The session
   // prop's values are a stale snapshot from when the list was fetched —
@@ -470,7 +467,6 @@ function CostTab({
       setLatest(d.latest);
       setTotal(d.total);
       setSaved(d.saved_files);
-      setResumedSinceLatest(d.resumed_since_latest);
       setStaleFlags({
         cost_stale: d.cost_stale,
         cost_missing: d.cost_missing,
@@ -592,16 +588,6 @@ function CostTab({
         />
         {validationError && (
           <Text style={styles.validationError}>{validationError}</Text>
-        )}
-        {resumedSinceLatest && (
-          <View style={styles.resumeHint}>
-            <Text style={styles.resumeHintIcon}>⚠</Text>
-            <Text style={styles.resumeHintText}>
-              A session resume was detected since your last capture. If{' '}
-              <Mono>/cost</Mono> restarted at $0, tick "fresh segment" below so
-              this capture is counted in full, not as a continuation.
-            </Text>
-          </View>
         )}
         <Checkbox
           checked={segmentReset}
@@ -1291,27 +1277,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
-
-  resumeHint: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.spacing.sm,
-    borderWidth: 1,
-    borderColor: theme.colors.warning,
-    borderLeftWidth: 4,
-    borderLeftColor: theme.colors.warning,
-    backgroundColor: theme.colors.panel,
-    padding: theme.spacing.sm,
-    borderRadius: theme.radius.sm,
-    marginTop: theme.spacing.sm,
-  } as any,
-  resumeHintIcon: { color: theme.colors.warning, fontSize: 16, lineHeight: 18 },
-  resumeHintText: {
-    flex: 1,
-    color: theme.colors.text,
-    fontSize: 12,
-    lineHeight: 17,
-  } as any,
 
   checkboxRow: {
     flexDirection: 'row',
