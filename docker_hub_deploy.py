@@ -62,15 +62,32 @@ def run(cmd: list[str], *, dry_run: bool, stdin_bytes: bytes | None = None) -> N
     subprocess.run(cmd, input=stdin_bytes, cwd=REPO_ROOT, check=True)
 
 
-def ensure_buildx_builder(dry_run: bool) -> None:
-    inspect = subprocess.run(
-        ["docker", "buildx", "inspect", BUILDER_NAME],
-        capture_output=True,
+def current_docker_context() -> str:
+    """The active docker context name (e.g. ``default``). The new builder
+    is pinned to it so it can't inherit a stale endpoint from a previous
+    install (a builder bound to a now-gone Docker Desktop socket is the
+    classic failure)."""
+    probe = subprocess.run(
+        ["docker", "context", "show"], capture_output=True, text=True
     )
-    if inspect.returncode == 0:
-        return
-    run(["docker", "buildx", "create", "--name", BUILDER_NAME, "--use"], dry_run=dry_run)
-    run(["docker", "buildx", "inspect", "--bootstrap"], dry_run=dry_run)
+    name = probe.stdout.strip() if probe.returncode == 0 else ""
+    return name or "default"
+
+
+def ensure_buildx_builder(dry_run: bool) -> None:
+    # A multi-arch `--push` needs the `docker-container` driver, not the
+    # `default` docker driver. Rather than probe an existing builder's
+    # health (``buildx inspect`` exits 0 even when the node's endpoint is
+    # dead), always drop and recreate it bound to the current context —
+    # bootstrapping costs a few seconds but guarantees the builder points
+    # at the live daemon every run.
+    context = current_docker_context()
+    subprocess.run(["docker", "buildx", "rm", BUILDER_NAME], capture_output=True)
+    run(
+        ["docker", "buildx", "create", "--name", BUILDER_NAME,
+         "--driver", "docker-container", "--bootstrap", context],
+        dry_run=dry_run,
+    )
 
 
 def main() -> int:
@@ -110,6 +127,7 @@ def main() -> int:
     run(
         [
             "docker", "buildx", "build",
+            "--builder", BUILDER_NAME,
             "--platform", args.platform,
             "--tag", image_versioned,
             "--tag", image_latest,

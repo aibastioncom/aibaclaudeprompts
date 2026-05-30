@@ -19,12 +19,19 @@ These must stay in sync — historically `app.json` and the backend lagged
 
 | File | What to change |
 |------|----------------|
+| `.env` (gitignored — **the authoritative runtime/deploy source**) | both `VERSION=X.Y.Z` and `EXPO_PUBLIC_VERSION=X.Y.Z` |
 | `frontend/package.json` | the top-level `"version"` field |
 | `frontend/app.json` | `expo.version` |
 | `backend/app.py` | the `APP_VERSION = os.environ.get("VERSION", "...")` default |
 | `README.md` | the Docker-tag pin line: `` Pin to a specific release with `:X.Y.Z` `` |
 
 Notes:
+- **`.env` is easy to miss because it's gitignored**, yet it's what
+  `docker_hub_deploy.py` reads for the image tag and what the backend
+  reads at runtime (`APP_VERSION = os.environ.get("VERSION", ...)`). It
+  contains the Docker Hub token — edit only the two version lines; never
+  echo the file's contents. If `.env` is absent (e.g. a fresh checkout),
+  skip it and say so.
 - The displayed frontend version reads from `frontend/package.json` via
   `frontend/src/api.ts` (`VERSION`), so package.json is the display source
   of truth — but bump the others too so the backend `/` endpoint and the
