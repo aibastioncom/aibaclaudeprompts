@@ -42,7 +42,7 @@ import claude_save_prompt_costs as cost_mod
 import claude_session_propmts_and_cost_and_context as combined_mod
 
 
-APP_VERSION = os.environ.get("VERSION", "0.2.0")
+APP_VERSION = os.environ.get("VERSION", "0.4.0")
 
 app = FastAPI(title="aibaclaudeprompts backend", version=APP_VERSION)
 
@@ -170,45 +170,6 @@ def _count_user_prompts_after(jsonl_path: Path, after_ts: float) -> int:
     except OSError:
         return 0
     return count
-
-
-def _session_resumed_after(jsonl_path: Path, after_ts: float) -> bool:
-    """True when the session was resumed (a fresh Claude process re-opened
-    it) after after_ts (epoch seconds). The signal is the synthetic line
-    Claude Code injects on resume: an ``assistant`` message whose
-    ``model`` is ``<synthetic>``. A resume is when ``/cost`` can silently
-    restart at $0 behind an ascending total, so the UI uses this to hint
-    the user to mark the next capture as a fresh segment."""
-    import json as _json
-    from datetime import datetime as _dt
-
-    try:
-        with jsonl_path.open("r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = _json.loads(line)
-                except _json.JSONDecodeError:
-                    continue
-                if obj.get("type") != "assistant":
-                    continue
-                msg = obj.get("message")
-                if not isinstance(msg, dict) or msg.get("model") != "<synthetic>":
-                    continue
-                ts_str = obj.get("timestamp")
-                if not isinstance(ts_str, str):
-                    continue
-                try:
-                    ts = _dt.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
-                if ts > after_ts:
-                    return True
-    except OSError:
-        return False
-    return False
 
 
 # ---------------------------------------------------------------------------
@@ -435,21 +396,11 @@ def get_cost(session_id: str) -> dict:
 
     staleness = _compute_cost_staleness(Path(session["file"]), latest)
 
-    # Hint the UI to suggest the "fresh segment" checkbox: was the session
-    # resumed (a fresh process) since the latest capture? That's when
-    # /cost can silently restart at $0 behind an ascending total.
-    resumed_since_latest = False
-    if latest is not None:
-        resumed_since_latest = _session_resumed_after(
-            Path(session["file"]), _cost_saved_at(latest)
-        )
-
     return {
         "session_id": session_id,
         "latest": _cost_file_meta(latest) if latest else None,
         "total": total,
         "saved_files": saved_files,
-        "resumed_since_latest": resumed_since_latest,
         **staleness,
     }
 
