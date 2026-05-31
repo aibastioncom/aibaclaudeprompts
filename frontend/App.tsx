@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
-import { SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { Linking, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
 
 import { applyTheme, loadThemeMode, theme, ThemeMode } from './src/theme';
 import { Header } from './src/components/Header';
@@ -134,11 +134,18 @@ export default function App() {
         }
         right={
           <View style={styles.headerRight}>
+            <Text style={styles.madeBy}>made by</Text>
+            <Button
+              label="aibastion.com ↗"
+              variant="primary"
+              size="sm"
+              onPress={() => Linking.openURL('https://www.aibastion.com')}
+            />
             <Text style={styles.version}>v{VERSION}</Text>
             <HealthDot healthy={healthy} />
             <Button
               label={themeMode === 'dark' ? 'Light mode' : 'Dark mode'}
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onPress={toggleTheme}
             />
@@ -202,6 +209,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.colors.bg },
   body: { flex: 1 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md } as any,
+  madeBy: { color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' },
   version: { color: theme.colors.textDim, fontSize: 12, fontFamily: theme.font.mono },
   health: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm } as any,
   healthDot: { width: 8, height: 8, borderRadius: 4 },
