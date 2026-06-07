@@ -7,6 +7,7 @@ import { Toast, ToastKind, ToastState } from './src/components/Toast';
 import { Button } from './src/components/Button';
 
 import { ProjectsScreen } from './src/screens/ProjectsScreen';
+import { ProjectStatsScreen } from './src/screens/ProjectStatsScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SessionDetailScreen } from './src/screens/SessionDetailScreen';
 
@@ -15,6 +16,7 @@ import { api, Project, Session, VERSION } from './src/api';
 type ViewState =
   | { name: 'projects' }
   | { name: 'sessions'; project: Project }
+  | { name: 'stats'; project: Project }
   | { name: 'detail'; project: Project; session: Session };
 
 export default function App() {
@@ -54,6 +56,7 @@ export default function App() {
     setView((v) => {
       let prev: ViewState | null = null;
       if (v.name === 'detail') prev = { name: 'sessions', project: v.project };
+      else if (v.name === 'stats') prev = { name: 'sessions', project: v.project };
       else if (v.name === 'sessions') prev = { name: 'projects' };
       if (!prev) return v;
       setForwardStack((f) => [...f, v]);
@@ -101,7 +104,7 @@ export default function App() {
         onPress: view.name === 'projects' ? undefined : () => navigate({ name: 'projects' }),
       },
     ];
-    if (view.name === 'sessions' || view.name === 'detail') {
+    if (view.name === 'sessions' || view.name === 'detail' || view.name === 'stats') {
       c.push({
         label: view.project.name,
         onPress:
@@ -112,6 +115,9 @@ export default function App() {
     }
     if (view.name === 'detail') {
       c.push({ label: view.session.session_name });
+    }
+    if (view.name === 'stats') {
+      c.push({ label: 'Stats' });
     }
     return c;
   })();
@@ -166,8 +172,13 @@ export default function App() {
         )}
 
         {view.name === 'projects' && (
-          <ProjectsScreen onPick={(p) => navigate({ name: 'sessions', project: p })} />
+          <ProjectsScreen
+            onPick={(p) => navigate({ name: 'sessions', project: p })}
+            onStats={(p) => navigate({ name: 'stats', project: p })}
+          />
         )}
+
+        {view.name === 'stats' && <ProjectStatsScreen project={view.project} />}
 
         {view.name === 'sessions' && (
           <SessionsScreen

@@ -29,6 +29,32 @@ export type Session = {
   mtime?: number;
 };
 
+export type NameCount = { name: string; count: number };
+
+export type ProjectStats = {
+  project: string;
+  session_count: number;
+  messages: { user: number; assistant: number; total: number };
+  turns: { count: number; total_duration_ms: number; avg_duration_ms: number };
+  agents: {
+    invocations: number;
+    by_type: NameCount[];
+    task_ops: NameCount[];
+  };
+  tools: NameCount[];
+  tokens: {
+    input: number;
+    output: number;
+    cache_read: number;
+    cache_creation: number;
+  };
+  models: NameCount[];
+  activity: {
+    first_timestamp: string | null;
+    last_timestamp: string | null;
+  };
+};
+
 export type FileMeta = {
   name: string;
   path: string;
@@ -84,6 +110,8 @@ export const api = {
   projects: () => request<Project[]>('/projects'),
   sessions: (projectName: string) =>
     request<Session[]>(`/projects/${encodeURIComponent(projectName)}/sessions`),
+  projectStats: (projectName: string) =>
+    request<ProjectStats>(`/projects/${encodeURIComponent(projectName)}/stats`),
 
   getPrompts: (sid: string) =>
     request<{ session_id: string; prompts: string[]; saved_files: FileMeta[] }>(
