@@ -37,6 +37,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 import claude_find_sesion_id as finder
+import claude_project_stats as stats_mod
 import claude_save_prompt_context as ctx_mod
 import claude_save_prompt_costs as cost_mod
 import claude_session_propmts_and_cost_and_context as combined_mod
@@ -347,6 +348,15 @@ def list_sessions(project_name: str) -> list[dict]:
         # ever been saved (cost_missing).
         s.update(_compute_cost_staleness(session_file, cost_file))
     return sessions
+
+
+@app.get("/projects/{project_name}/stats")
+def project_stats(project_name: str) -> dict:
+    # On-demand analytics over the project's .jsonl transcripts (agent
+    # usage + broad activity). Scanned only when this endpoint is hit so
+    # the /projects list stays fast — see claude_project_stats.
+    project = _project_by_name(project_name)
+    return stats_mod.compute_project_stats(project)
 
 
 @app.get("/sessions/{session_id}")

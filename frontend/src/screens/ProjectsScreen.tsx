@@ -12,9 +12,12 @@ import { theme } from '../theme';
 import { Card } from '../components/Card';
 import { api, Project } from '../api';
 
-type Props = { onPick: (project: Project) => void };
+type Props = {
+  onPick: (project: Project) => void;
+  onStats: (project: Project) => void;
+};
 
-export function ProjectsScreen({ onPick }: Props) {
+export function ProjectsScreen({ onPick, onStats }: Props) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
@@ -95,6 +98,21 @@ export function ProjectsScreen({ onPick }: Props) {
                     {item.cost != null ? `$${item.cost.toFixed(4)}` : '—'}
                   </Text>
                 </View>
+                <Pressable
+                  onPress={(e: any) => {
+                    // Don't let the press bubble to the row (which opens
+                    // sessions) — this is a distinct nav target.
+                    e?.stopPropagation?.();
+                    onStats(item);
+                  }}
+                  style={({ hovered, pressed }: any) => [
+                    styles.statsBtn,
+                    hovered && styles.statsBtnHover,
+                    pressed && styles.statsBtnPress,
+                  ]}
+                >
+                  <Text style={styles.statsBtnText}>Stats</Text>
+                </Pressable>
                 <Text style={styles.chev}>›</Text>
               </Pressable>
             )}
@@ -175,6 +193,22 @@ const styles = StyleSheet.create({
   },
   costValueActive: { color: theme.colors.accent },
   costValueDim: { color: theme.colors.textDim },
+  statsBtn: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  statsBtnHover: { borderColor: theme.colors.accent },
+  statsBtnPress: { backgroundColor: theme.colors.bg },
+  statsBtnText: {
+    color: theme.colors.textDim,
+    fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    fontWeight: '600',
+  },
   chev: { color: theme.colors.textDim, fontSize: 22, paddingHorizontal: theme.spacing.sm },
   sep: { height: 1, backgroundColor: theme.colors.border, marginVertical: 2 },
   empty: { color: theme.colors.textDim, padding: theme.spacing.lg },

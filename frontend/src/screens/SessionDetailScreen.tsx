@@ -11,6 +11,7 @@ import {
 import { theme } from '../theme';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
+import { Stat, StatRow } from '../components/Stat';
 import {
   api,
   CombinedSession,
@@ -21,6 +22,7 @@ import {
 } from '../api';
 import { ToastKind } from '../components/Toast';
 import { copyToClipboard } from '../clipboard';
+import { repairMojibake } from '../textRepair';
 
 type Notify = (kind: ToastKind, text: string) => void;
 
@@ -219,7 +221,7 @@ function OverviewTab({
   return (
     <>
       <Card title="At a glance">
-        <View style={styles.statRow}>
+        <StatRow>
           <Stat
             label="Prompts"
             value={String(combined.prompts.length)}
@@ -246,7 +248,7 @@ function OverviewTab({
             }
             tone={combined.context ? 'accent' : 'dim'}
           />
-        </View>
+        </StatRow>
       </Card>
 
       <Card title="Source files">
@@ -278,33 +280,6 @@ function OverviewTab({
         </Card>
       )}
     </>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  hint,
-  tone = 'dim',
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  tone?: 'accent' | 'dim';
-}) {
-  return (
-    <View style={styles.stat}>
-      <Text style={styles.statLabel}>{label}</Text>
-      <Text
-        style={[
-          styles.statValue,
-          tone === 'accent' && { color: theme.colors.accent },
-        ]}
-      >
-        {value}
-      </Text>
-      {hint && <Text style={styles.statHint}>{hint}</Text>}
-    </View>
   );
 }
 
@@ -577,7 +552,7 @@ function CostTab({
       <Card title="Paste /cost output">
         <TextInput
           value={paste}
-          onChangeText={setPaste}
+          onChangeText={(t) => setPaste(repairMojibake(t))}
           multiline
           placeholder={'Total cost: $0.1234\nTotal duration (API): …'}
           placeholderTextColor={theme.colors.textDim}
@@ -847,7 +822,7 @@ function ContextTab({
       <Card title="Paste /context output">
         <TextInput
           value={paste}
-          onChangeText={setPaste}
+          onChangeText={(t) => setPaste(repairMojibake(t))}
           multiline
           placeholder={'Context Usage\n\n83.7k/1m tokens (8%)\n…'}
           placeholderTextColor={theme.colors.textDim}
@@ -1048,25 +1023,6 @@ const styles = StyleSheet.create({
   tabText: { color: theme.colors.textDim, fontSize: 13, fontWeight: '600' },
   tabTextActive: { color: '#ffffff' },
 
-  statRow: { flexDirection: 'row', gap: theme.spacing.lg, flexWrap: 'wrap' } as any,
-  stat: {
-    flex: 1,
-    minWidth: 180,
-    backgroundColor: theme.colors.bg,
-    borderRadius: theme.radius.md,
-    padding: theme.spacing.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  statLabel: {
-    color: theme.colors.textDim,
-    fontSize: 11,
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-    marginBottom: theme.spacing.sm,
-  },
-  statValue: { color: theme.colors.text, fontSize: 26, fontWeight: '700' },
-  statHint: { color: theme.colors.textDim, fontSize: 11, marginTop: theme.spacing.xs },
 
   kvRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 4, gap: theme.spacing.lg } as any,
   kvKey: { color: theme.colors.textDim, fontSize: 12, width: 130 },
