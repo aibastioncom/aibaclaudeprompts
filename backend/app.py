@@ -32,6 +32,7 @@ if not (UTILS_DIR / "claude_find_sesion_id.py").exists():
 if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 
+import ftfy
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -41,6 +42,18 @@ import claude_project_stats as stats_mod
 import claude_save_prompt_context as ctx_mod
 import claude_save_prompt_costs as cost_mod
 import claude_session_propmts_and_cost_and_context as combined_mod
+
+
+def _repair_mojibake(text: str) -> str:
+    """Undo double-encoding mojibake (e.g. ``Â·`` -> ``·``) in pasted text.
+
+    The corruption originates upstream of this app — the terminal/clipboard
+    emits UTF-8 that was decoded as Latin-1/cp1252 and re-encoded as UTF-8.
+    The frontend repairs this on paste too; this is the server-side safety
+    net (and covers any caller that bypasses the frontend). ``ftfy.fix_text``
+    is a no-op on already-clean text, so it's safe to always apply.
+    """
+    return ftfy.fix_text(text)
 
 
 APP_VERSION = os.environ.get("VERSION", "0.5.0")
@@ -418,7 +431,7 @@ def get_cost(session_id: str) -> dict:
 @app.post("/sessions/{session_id}/cost/save")
 def save_cost(session_id: str, body: PasteBody) -> dict:
     session = _session_by_id(session_id)
-    text = body.text or ""
+    text = _repair_mojibake(body.text or "")
     if not text.strip():
         raise HTTPException(status_code=400, detail="Empty paste")
     parsed = cost_mod.parse_total_cost(text)
@@ -455,7 +468,7 @@ def get_context(session_id: str) -> dict:
 @app.post("/sessions/{session_id}/context/save")
 def save_context(session_id: str, body: PasteBody) -> dict:
     session = _session_by_id(session_id)
-    text = body.text or ""
+    text = _repair_mojibake(body.text or "")
     if not text.strip():
         raise HTTPException(status_code=400, detail="Empty paste")
     usage = ctx_mod.parse_token_usage(text)
