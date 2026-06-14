@@ -56,7 +56,7 @@ def _repair_mojibake(text: str) -> str:
     return ftfy.fix_text(text)
 
 
-APP_VERSION = os.environ.get("VERSION", "0.6.0")
+APP_VERSION = os.environ.get("VERSION", "0.7.0")
 
 app = FastAPI(title="aibaclaudeprompts backend", version=APP_VERSION)
 

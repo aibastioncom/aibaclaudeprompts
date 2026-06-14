@@ -92,7 +92,7 @@ docker run --rm -p 8765:8765 \
 ```
 
 Image page: <https://hub.docker.com/r/aibastion/aibaclaudeprompts>.
-Pin to a specific release with `:0.6.0` instead of `:latest`. Then open
+Pin to a specific release with `:0.7.0` instead of `:latest`. Then open
 <http://localhost:8765>.
 
 The same bind-mount, OS-specific quoting, stop, and Linux file-ownership
