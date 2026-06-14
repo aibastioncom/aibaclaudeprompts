@@ -36,6 +36,30 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
     return projects.filter((p) => p.name.toLowerCase().includes(f));
   }, [projects, filter]);
 
+  // Roll up totals from the same /projects payload the list is rendered
+  // from. Mirrors the per-project rollup in the backend (segment-summed
+  // across all cost sidecars per session) so the aggregate equals the
+  // simple sum of each row's `cost`. Reflects the active filter so the
+  // bar always answers "what am I currently looking at".
+  const totals = useMemo(() => {
+    let totalCost = 0;
+    let hasAnyCost = false;
+    let totalSessions = 0;
+    const source = filtered.length > 0 || !projects ? filtered : projects;
+    for (const p of source) {
+      if (p.cost != null) {
+        totalCost += p.cost;
+        hasAnyCost = true;
+      }
+      totalSessions += p.session_count ?? 0;
+    }
+    return {
+      totalCost: hasAnyCost ? totalCost : null,
+      totalSessions,
+      projectCount: source.length,
+    };
+  }, [filtered, projects]);
+
   return (
     <View style={styles.wrap}>
       <Card
@@ -53,6 +77,36 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
           </View>
         }
       >
+        {projects && (
+          <View style={styles.summaryBar}>
+            <View style={styles.summaryTile}>
+              <Text style={styles.summaryLabel}>Total cost</Text>
+              <Text
+                style={[
+                  styles.summaryValue,
+                  totals.totalCost != null && styles.summaryValueAccent,
+                  totals.totalCost == null && styles.summaryValueDim,
+                ]}
+              >
+                {totals.totalCost != null
+                  ? `$${totals.totalCost.toFixed(2)}`
+                  : '—'}
+              </Text>
+            </View>
+            <View style={styles.summaryDivider} />
+            <View style={styles.summaryTile}>
+              <Text style={styles.summaryLabel}>Sessions</Text>
+              <Text style={styles.summaryValue}>{totals.totalSessions}</Text>
+            </View>
+            <View style={styles.summaryDivider} />
+            <View style={styles.summaryTile}>
+              <Text style={styles.summaryLabel}>
+                {filter.trim() ? 'Matching projects' : 'Projects'}
+              </Text>
+              <Text style={styles.summaryValue}>{totals.projectCount}</Text>
+            </View>
+          </View>
+        )}
         {error && <Text style={styles.error}>{error}</Text>}
         {!projects && !error && (
           <View style={styles.center}>
@@ -212,4 +266,41 @@ const styles = StyleSheet.create({
   chev: { color: theme.colors.textDim, fontSize: 22, paddingHorizontal: theme.spacing.sm },
   sep: { height: 1, backgroundColor: theme.colors.border, marginVertical: 2 },
   empty: { color: theme.colors.textDim, padding: theme.spacing.lg },
+  summaryBar: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    backgroundColor: theme.colors.panelAlt,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    paddingVertical: theme.spacing.md,
+    paddingHorizontal: theme.spacing.lg,
+    marginBottom: theme.spacing.md,
+  } as any,
+  summaryTile: {
+    flex: 1,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  summaryDivider: {
+    width: 1,
+    backgroundColor: theme.colors.border,
+    marginHorizontal: theme.spacing.lg,
+    marginVertical: theme.spacing.xs,
+  },
+  summaryLabel: {
+    color: theme.colors.textDim,
+    fontSize: 10,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginBottom: 4,
+  },
+  summaryValue: {
+    color: theme.colors.text,
+    fontFamily: theme.font.mono,
+    fontSize: 20,
+    fontWeight: '600',
+  },
+  summaryValueAccent: { color: theme.colors.accent },
+  summaryValueDim: { color: theme.colors.textDim },
 });
