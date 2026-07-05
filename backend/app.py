@@ -41,6 +41,8 @@ import claude_find_sesion_id as finder
 import claude_project_stats as stats_mod
 import claude_save_prompt_context as ctx_mod
 import claude_save_prompt_costs as cost_mod
+import claude_save_prompt_status as status_mod
+import claude_save_prompt_usage as usage_mod
 import claude_session_propmts_and_cost_and_context as combined_mod
 
 
@@ -57,6 +59,34 @@ def _repair_mojibake(text: str) -> str:
 
 
 APP_VERSION = os.environ.get("VERSION", "0.7.0")
+
+# App-level config (single global setting today: which usage-tracking mode
+# the UI foregrounds). Persisted next to the Claude data dir so it survives
+# restarts and is shared by every client. See GET/PUT /settings.
+SETTINGS_PATH = Path.home() / ".claude" / "aibaclaudeprompts.json"
+TRACKING_MODES = ("api", "subscription")
+DEFAULT_SETTINGS = {"tracking_mode": "api"}
+
+
+def _load_settings() -> dict:
+    import json as _json
+
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        raw = _json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw.get("tracking_mode") in TRACKING_MODES:
+            settings["tracking_mode"] = raw["tracking_mode"]
+    except (OSError, ValueError):
+        pass
+    return settings
+
+
+def _save_settings(settings: dict) -> None:
+    import json as _json
+
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(_json.dumps(settings, indent=2), encoding="utf-8")
+
 
 app = FastAPI(title="aibaclaudeprompts backend", version=APP_VERSION)
 
@@ -144,6 +174,16 @@ def _cost_file_meta(p: Path) -> dict:
     ``_cost_saved_at``). Used everywhere a cost sidecar's FileMeta is
     returned to the UI so the displayed save-time matches the
     stale-detection comparison point."""
+    meta = _file_meta(p)
+    meta["mtime"] = _cost_saved_at(p)
+    return meta
+
+
+def _sidecar_file_meta(p: Path) -> dict:
+    """``_file_meta`` with the ``mtime`` resolved from the ``Saved at:``
+    header the same way ``_cost_file_meta`` does. ``_cost_saved_at`` is
+    kind-agnostic (it only reads the header), so usage/status sidecars —
+    written with the same UTC header — get the same unambiguous save-time."""
     meta = _file_meta(p)
     meta["mtime"] = _cost_saved_at(p)
     return meta
@@ -293,12 +333,39 @@ def _cumulative_cost_for_session(session: dict) -> Optional[float]:
     return total
 
 
+def _cumulative_usage_cost_for_session(session: dict) -> Optional[float]:
+    """Cumulative *notional* cost for a session across every saved /usage
+    sidecar, accounted exactly like ``_cumulative_cost_for_session``. /usage's
+    "Total cost" line is the same cumulative-within-a-session figure /cost
+    reports (``save_usage_to_file`` writes the identical ``Total cost
+    (parsed): $X`` header), so the existing parsers and
+    ``_enrich_with_cumulative`` are reused as-is — no usage-specific parsing
+    needed."""
+    files = usage_mod.list_saved_usage_files(session)
+    if not files:
+        return None
+    parsed = [
+        {
+            "total": combined_mod.parse_total_from_cost_file(p),
+            "forced_reset": combined_mod.parse_segment_reset_from_cost_file(p),
+        }
+        for p in files
+    ]
+    _, total = _enrich_with_cumulative(parsed)
+    return total
+
+
 class PasteBody(BaseModel):
     text: str
     # Cost-save only: mark this capture as a fresh session segment so its
     # full total is counted (a reset hidden behind an ascending cost).
-    # Ignored by the prompts/context save endpoints that reuse this model.
+    # Ignored by the prompts/context/usage/status save endpoints that reuse
+    # this model.
     segment_reset: bool = False
+
+
+class SettingsBody(BaseModel):
+    tracking_mode: str
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +382,29 @@ def health() -> dict:
     }
 
 
+@app.get("/settings")
+def get_settings() -> dict:
+    return _load_settings()
+
+
+@app.put("/settings")
+def put_settings(body: SettingsBody) -> dict:
+    if body.tracking_mode not in TRACKING_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"tracking_mode must be one of {list(TRACKING_MODES)}",
+        )
+    settings = _load_settings()
+    settings["tracking_mode"] = body.tracking_mode
+    try:
+        _save_settings(settings)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to persist settings: {exc}"
+        ) from exc
+    return settings
+
+
 @app.get("/projects")
 def list_projects() -> list[dict]:
     out = []
@@ -322,6 +412,8 @@ def list_projects() -> list[dict]:
         sessions = finder.get_sessions(p)
         total = 0.0
         any_cost = False
+        usage_total = 0.0
+        any_usage = False
         for s in sessions:
             # Per-session cost is segment-summed across ALL its cost
             # sidecars (delta within a continuous run, full raw after a
@@ -331,6 +423,12 @@ def list_projects() -> list[dict]:
             if cum is not None:
                 total += cum
                 any_cost = True
+            # Same accounting for /usage's notional cost — see
+            # _cumulative_usage_cost_for_session.
+            usage_cum = _cumulative_usage_cost_for_session(s)
+            if usage_cum is not None:
+                usage_total += usage_cum
+                any_usage = True
         out.append(
             {
                 "name": p.name,
@@ -338,9 +436,30 @@ def list_projects() -> list[dict]:
                 "path": str(p),
                 "session_count": len(sessions),
                 "cost": round(total, 6) if any_cost else None,
+                "usage_cost": round(usage_total, 6) if any_usage else None,
             }
         )
     return out
+
+
+def _session_usage_summary(session: dict) -> Optional[dict]:
+    """Compact /usage snapshot for the sessions list: cumulative notional
+    cost (segment-summed across every capture, same delta/reset accounting
+    as /cost — see ``_cumulative_usage_cost_for_session``) plus the
+    session/week quota % from the latest capture (point-in-time, not
+    cumulative). None when no /usage sidecar exists or it didn't parse."""
+    session_file = Path(session["file"])
+    usage_file = combined_mod._find_latest_sidecar(session_file, "usage")
+    if usage_file is None:
+        return None
+    u = combined_mod.parse_usage_from_usage_file(usage_file)
+    if u is None:
+        return None
+    return {
+        "total_cost": _cumulative_usage_cost_for_session(session),
+        "session_percent": u.get("session_percent"),
+        "week_percent": u.get("week_percent"),
+    }
 
 
 @app.get("/projects/{project_name}/sessions")
@@ -360,6 +479,11 @@ def list_sessions(project_name: str) -> list[dict]:
         # is stale. Same threshold applies symmetrically when no cost has
         # ever been saved (cost_missing).
         s.update(_compute_cost_staleness(session_file, cost_file))
+        # Subscription usage summary for this session: cumulative notional
+        # cost (same delta/reset accounting as $ cost) plus latest quota %.
+        # The UI sums this with `s["cost"]` rather than switching between
+        # them — see _session_usage_summary. None when no /usage captured.
+        s["usage"] = _session_usage_summary(s)
     return sessions
 
 
@@ -477,6 +601,111 @@ def save_context(session_id: str, body: PasteBody) -> dict:
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
     return {"saved": _file_meta(out), "parsed_usage": usage}
+
+
+# ── usage (subscription /usage) ──────────────────────────────────────────────
+# The notional "Total cost" line accrues exactly like /cost's (cumulative
+# within a continuous session), so it goes through the same
+# _enrich_with_cumulative delta/reset accounting — see
+# _cumulative_usage_cost_for_session. Quota (session/week %) stays
+# point-in-time — the latest capture wins, no cumulative logic for that part.
+
+@app.get("/sessions/{session_id}/usage")
+def get_usage(session_id: str) -> dict:
+    session = _session_by_id(session_id)
+    saved = usage_mod.list_saved_usage_files(session)
+    latest = combined_mod._find_latest_sidecar(Path(session["file"]), "usage")
+    latest_usage = None
+    if latest is not None:
+        latest_usage = combined_mod.parse_usage_from_usage_file(latest)
+
+    saved_files = []
+    for p in saved:
+        meta = _sidecar_file_meta(p)
+        meta["total"] = combined_mod.parse_total_from_cost_file(p)
+        meta["forced_reset"] = combined_mod.parse_segment_reset_from_cost_file(p)
+        saved_files.append(meta)
+    saved_files, total = _enrich_with_cumulative(saved_files)
+
+    return {
+        "session_id": session_id,
+        "latest": _sidecar_file_meta(latest) if latest else None,
+        "latest_usage": latest_usage,
+        "total": total,
+        "saved_files": saved_files,
+    }
+
+
+@app.post("/sessions/{session_id}/usage/save")
+def save_usage(session_id: str, body: PasteBody) -> dict:
+    session = _session_by_id(session_id)
+    text = _repair_mojibake(body.text or "")
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="Empty paste")
+    parsed = usage_mod.parse_usage(text)
+    try:
+        out = usage_mod.save_usage_to_file(
+            session, text, parsed, segment_reset=body.segment_reset
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
+    return {"saved": _sidecar_file_meta(out), "parsed": parsed}
+
+
+@app.get("/usage/latest")
+def latest_usage() -> dict:
+    """Newest ``_usage_`` sidecar across every project. The weekly quota is
+    account-wide (not per project/session), so the freshest capture anywhere
+    is the best estimate for an account-level 'this week' banner."""
+    newest_path: Optional[Path] = None
+    newest_ts = -1.0
+    root = finder.CLAUDE_PROJECTS_DIR
+    if root.exists():
+        for f in root.glob("*/*_usage_*.txt"):
+            if not re.search(r"_usage_\d{8}_\d{6}\.txt$", f.name):
+                continue
+            ts = _cost_saved_at(f)
+            if ts > newest_ts:
+                newest_ts = ts
+                newest_path = f
+    if newest_path is None:
+        return {"latest": None, "usage": None}
+    return {
+        "latest": _sidecar_file_meta(newest_path),
+        "usage": combined_mod.parse_usage_from_usage_file(newest_path),
+    }
+
+
+# ── status (/status metadata) ────────────────────────────────────────────────
+
+@app.get("/sessions/{session_id}/status")
+def get_status(session_id: str) -> dict:
+    session = _session_by_id(session_id)
+    saved = status_mod.list_saved_status_files(session)
+    latest = combined_mod._find_latest_sidecar(Path(session["file"]), "status")
+    latest_status = None
+    if latest is not None:
+        latest_status = combined_mod.parse_status_from_status_file(latest)
+    return {
+        "session_id": session_id,
+        "latest": _sidecar_file_meta(latest) if latest else None,
+        "latest_status": latest_status,
+        "saved_files": [_sidecar_file_meta(p) for p in saved],
+    }
+
+
+@app.post("/sessions/{session_id}/status/save")
+def save_status(session_id: str, body: PasteBody) -> dict:
+    session = _session_by_id(session_id)
+    text = _repair_mojibake(body.text or "")
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="Empty paste")
+    parsed = status_mod.parse_status(text)
+    try:
+        out = status_mod.save_status_to_file(session, text, parsed)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
+    return {"saved": _sidecar_file_meta(out), "parsed": parsed}
 
 
 # ── combined ───────────────────────────────────────────────────────────────
