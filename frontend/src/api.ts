@@ -15,7 +15,21 @@ export type Project = {
   display: string;
   path: string;
   session_count?: number;
+  // Cumulative $ across every session's /cost captures.
   cost?: number | null;
+  // Cumulative notional $ across every session's /usage captures — same
+  // delta/reset accounting as `cost`, summed alongside it wherever a
+  // project-level total spend is shown.
+  usage_cost?: number | null;
+};
+
+export type SessionUsage = {
+  // Cumulative notional cost across all /usage captures for this session
+  // (same delta/reset accounting as the session's `cost` field) — not the
+  // latest capture's raw value.
+  total_cost: number | null;
+  session_percent: string | null;
+  week_percent: string | null;
 };
 
 export type Session = {
@@ -27,6 +41,8 @@ export type Session = {
   cost_missing?: boolean;
   prompts_after_cost?: number;
   mtime?: number;
+  // Latest /usage snapshot — foregrounded in subscription mode.
+  usage?: SessionUsage | null;
 };
 
 export type NameCount = { name: string; count: number };
@@ -76,6 +92,16 @@ export type CostFileMeta = FileMeta & {
   forced_reset: boolean;
 };
 
+// /usage's "Total cost" line accrues cumulatively within a session exactly
+// like /cost's, so it's accounted through the same delta/reset logic —
+// identical shape to CostFileMeta.
+export type UsageFileMeta = FileMeta & {
+  total: number | null;
+  cumulative: number | null;
+  segment_reset: boolean;
+  forced_reset: boolean;
+};
+
 export type ContextUsage = {
   used: string;
   total: string;
@@ -91,6 +117,42 @@ export type CombinedSession = {
   cost_source: string | null;
   context: ContextUsage | null;
   context_source: string | null;
+};
+
+// Which usage-tracking mode the UI foregrounds. 'api' = pay-as-you-go
+// dollar cost (the /cost flow); 'subscription' = Pro/Max rate-limit quota
+// (the /usage flow).
+export type TrackingMode = 'api' | 'subscription';
+export type Settings = { tracking_mode: TrackingMode };
+
+export type UsageModel = {
+  name: string;
+  input: string;
+  output: string;
+  cache_read: string;
+  cache_write: string;
+  cost: string | null;
+};
+
+export type UsageInfo = {
+  total_cost: string | null;
+  session_percent: string | null;
+  session_reset: string | null;
+  week_percent: string | null;
+  week_reset: string | null;
+  models: UsageModel[];
+  duration_api: string | null;
+  duration_wall: string | null;
+  lines_added: number | null;
+  lines_removed: number | null;
+  human_readable?: string;
+};
+
+export type StatusInfo = {
+  version: string | null;
+  model: string | null;
+  mcp: string | null;
+  human_readable?: string;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -153,6 +215,47 @@ export const api = {
     ),
 
   getCombined: (sid: string) => request<CombinedSession>(`/sessions/${sid}/combined`),
+
+  getSettings: () => request<Settings>('/settings'),
+  updateSettings: (trackingMode: TrackingMode) =>
+    request<Settings>('/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ tracking_mode: trackingMode }),
+    }),
+
+  getUsage: (sid: string) =>
+    request<{
+      session_id: string;
+      latest: FileMeta | null;
+      latest_usage: UsageInfo | null;
+      // Cumulative notional cost across all /usage captures — same
+      // delta/reset accounting as /cost's `total`.
+      total: number | null;
+      saved_files: UsageFileMeta[];
+    }>(`/sessions/${sid}/usage`),
+  saveUsage: (sid: string, text: string, segmentReset = false) =>
+    request<{ saved: FileMeta; parsed: UsageInfo | null }>(
+      `/sessions/${sid}/usage/save`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, segment_reset: segmentReset }),
+      },
+    ),
+  latestUsage: () =>
+    request<{ latest: FileMeta | null; usage: UsageInfo | null }>(`/usage/latest`),
+
+  getStatus: (sid: string) =>
+    request<{
+      session_id: string;
+      latest: FileMeta | null;
+      latest_status: StatusInfo | null;
+      saved_files: FileMeta[];
+    }>(`/sessions/${sid}/status`),
+  saveStatus: (sid: string, text: string) =>
+    request<{ saved: FileMeta; parsed: StatusInfo | null }>(
+      `/sessions/${sid}/status/save`,
+      { method: 'POST', body: JSON.stringify({ text }) },
+    ),
 
   readFile: (path: string) =>
     request<{ path: string; content: string }>(

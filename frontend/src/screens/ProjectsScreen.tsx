@@ -38,23 +38,29 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
 
   // Roll up totals from the same /projects payload the list is rendered
   // from. Mirrors the per-project rollup in the backend (segment-summed
-  // across all cost sidecars per session) so the aggregate equals the
-  // simple sum of each row's `cost`. Reflects the active filter so the
-  // bar always answers "what am I currently looking at".
+  // across all cost/usage sidecars per session) so the aggregate equals the
+  // simple sum of each row's spend. API cost and subscription notional cost
+  // are summed together — never shown as one-or-the-other — since a project
+  // can have sessions captured under both. Reflects the active filter so
+  // the bar always answers "what am I currently looking at".
   const totals = useMemo(() => {
-    let totalCost = 0;
-    let hasAnyCost = false;
+    let totalSpend = 0;
+    let hasAnySpend = false;
     let totalSessions = 0;
     const source = filtered.length > 0 || !projects ? filtered : projects;
     for (const p of source) {
       if (p.cost != null) {
-        totalCost += p.cost;
-        hasAnyCost = true;
+        totalSpend += p.cost;
+        hasAnySpend = true;
+      }
+      if (p.usage_cost != null) {
+        totalSpend += p.usage_cost;
+        hasAnySpend = true;
       }
       totalSessions += p.session_count ?? 0;
     }
     return {
-      totalCost: hasAnyCost ? totalCost : null,
+      totalSpend: hasAnySpend ? totalSpend : null,
       totalSessions,
       projectCount: source.length,
     };
@@ -80,16 +86,16 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
         {projects && (
           <View style={styles.summaryBar}>
             <View style={styles.summaryTile}>
-              <Text style={styles.summaryLabel}>Total cost</Text>
+              <Text style={styles.summaryLabel}>Total spend</Text>
               <Text
                 style={[
                   styles.summaryValue,
-                  totals.totalCost != null && styles.summaryValueAccent,
-                  totals.totalCost == null && styles.summaryValueDim,
+                  totals.totalSpend != null && styles.summaryValueAccent,
+                  totals.totalSpend == null && styles.summaryValueDim,
                 ]}
               >
-                {totals.totalCost != null
-                  ? `$${totals.totalCost.toFixed(2)}`
+                {totals.totalSpend != null
+                  ? `$${totals.totalSpend.toFixed(2)}`
                   : '—'}
               </Text>
             </View>
@@ -131,27 +137,42 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
                   <Text style={styles.name}>{cleanName(item.name)}</Text>
                   <Text style={styles.path}>{item.path}</Text>
                 </View>
-                <View
-                  style={[
-                    styles.costBox,
-                    item.cost != null && item.cost > 0 && styles.costBoxActive,
-                  ]}
-                >
-                  <Text style={styles.costLabel}>
-                    {item.session_count != null
-                      ? `${item.session_count} session(s)`
-                      : 'cost'}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.costValue,
-                      item.cost != null && item.cost > 0 && styles.costValueActive,
-                      (item.cost == null || item.cost === 0) && styles.costValueDim,
-                    ]}
-                  >
-                    {item.cost != null ? `$${item.cost.toFixed(4)}` : '—'}
-                  </Text>
-                </View>
+                {(() => {
+                  // One merged box — sum API $ and subscription notional $
+                  // rather than showing one or the other.
+                  const apiVal = item.cost ?? null;
+                  const subVal = item.usage_cost ?? null;
+                  const hasAny = apiVal != null || subVal != null;
+                  const rowTotal = (apiVal ?? 0) + (subVal ?? 0);
+                  return (
+                    <View
+                      style={[
+                        styles.costBox,
+                        hasAny && rowTotal > 0 && styles.costBoxActive,
+                      ]}
+                    >
+                      <Text style={styles.costLabel}>
+                        {item.session_count != null
+                          ? `${item.session_count} session(s)`
+                          : 'spend'}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.costValue,
+                          hasAny && rowTotal > 0 && styles.costValueActive,
+                          !hasAny && styles.costValueDim,
+                        ]}
+                      >
+                        {hasAny ? `$${rowTotal.toFixed(4)}` : '—'}
+                      </Text>
+                      {apiVal != null && subVal != null && (
+                        <Text style={styles.usageSub}>
+                          api ${apiVal.toFixed(2)} + sub ${subVal.toFixed(2)}
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })()}
                 <Pressable
                   onPress={(e: any) => {
                     // Don't let the press bubble to the row (which opens
@@ -247,6 +268,12 @@ const styles = StyleSheet.create({
   },
   costValueActive: { color: theme.colors.accent },
   costValueDim: { color: theme.colors.textDim },
+  usageSub: {
+    color: theme.colors.textDim,
+    fontSize: 10,
+    fontFamily: theme.font.mono,
+    marginTop: 2,
+  },
   statsBtn: {
     borderWidth: 1,
     borderColor: theme.colors.border,

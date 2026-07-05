@@ -17,7 +17,7 @@ export function Header({ crumbs, left, right }: Props) {
       {left && <View style={styles.leftSlot}>{left}</View>}
       <View style={styles.left}>
         <Text style={styles.brand}>claudeprompts</Text>
-        <Text style={styles.tagline}>Prompts · cost · context — one place</Text>
+        <Text style={styles.tagline}>Prompts · spend · context — one place</Text>
         <View style={styles.crumbs}>
           {crumbs.map((c, i) => (
             <View key={i} style={styles.crumbItem}>

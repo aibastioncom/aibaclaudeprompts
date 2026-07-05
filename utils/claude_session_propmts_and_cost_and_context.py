@@ -110,6 +110,44 @@ def parse_usage_from_context_file(context_file: Path) -> dict | None:
     return result
 
 
+def _sidecar_body(text: str) -> str:
+    """Return the raw-paste body of a sidecar (everything after the
+    ``"=" * 80`` separator), falling back to the whole text."""
+    parts = text.split("=" * 80, 1)
+    return (parts[1] if len(parts) == 2 else text).strip()
+
+
+def parse_usage_from_usage_file(usage_file: Path) -> dict | None:
+    """Read-back parser for a ``_usage_`` sidecar. Delegates to
+    ``claude_save_prompt_usage.parse_usage`` (the single source of truth for
+    the /usage grammar) on the raw paste body, then attaches
+    ``human_readable`` like the context read-back does. Returns ``None`` when
+    the paste isn't recognizable /usage output."""
+    import claude_save_prompt_usage as usage_mod
+
+    text = usage_file.read_text(encoding="utf-8", errors="ignore")
+    body = _sidecar_body(text)
+    result = usage_mod.parse_usage(body)
+    if result is None:
+        return None
+    result["human_readable"] = body
+    return result
+
+
+def parse_status_from_status_file(status_file: Path) -> dict | None:
+    """Read-back parser for a ``_status_`` sidecar. Delegates to
+    ``claude_save_prompt_status.parse_status`` on the raw paste body."""
+    import claude_save_prompt_status as status_mod
+
+    text = status_file.read_text(encoding="utf-8", errors="ignore")
+    body = _sidecar_body(text)
+    result = status_mod.parse_status(body)
+    if result is None:
+        return None
+    result["human_readable"] = body
+    return result
+
+
 DESCRIPTION = """\
 Compose a Claude Code session into JSON containing the user prompts (in
 order), the total USD cost from the most recent /cost capture, and the

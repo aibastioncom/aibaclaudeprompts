@@ -62,15 +62,43 @@ export function SessionsScreen({ project, onPick }: Props) {
   const summary = useMemo(() => {
     if (!sessions) return null;
     const source = filter.trim() ? filtered : sessions;
-    let sum = 0;
-    let withCost = 0;
+    // Both metrics are summed independently and always shown, so the user
+    // can track API $ (from /cost) and subscription notional $ (from /usage)
+    // at once — they are separate signals.
+    let apiSum = 0;
+    let apiCount = 0;
+    let subSum = 0;
+    let subCount = 0;
     for (const s of source) {
       if (s.cost != null) {
-        sum += s.cost;
-        withCost += 1;
+        apiSum += s.cost;
+        apiCount += 1;
+      }
+      if (s.usage?.total_cost != null) {
+        subSum += s.usage.total_cost;
+        subCount += 1;
       }
     }
-    return { sum, withCost, count: source.length };
+    // Weekly quota is account-wide, so surface the freshest capture's value
+    // rather than summing it.
+    const withWeek = source
+      .filter((s) => s.usage?.week_percent != null)
+      .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0));
+    const weekPct = withWeek[0]?.usage?.week_percent ?? null;
+    // Combined grand total across both signals — API $ + subscription
+    // notional $ — so the top-right shows a single summed figure.
+    const totalSum = apiSum + subSum;
+    const anyCount = apiCount + subCount;
+    return {
+      apiSum,
+      apiCount,
+      subSum,
+      subCount,
+      totalSum,
+      anyCount,
+      count: source.length,
+      weekPct,
+    };
   }, [sessions, filtered, filter]);
 
   return (
@@ -80,19 +108,22 @@ export function SessionsScreen({ project, onPick }: Props) {
         subtitle={
           summary
             ? `${summary.count} session(s)` +
-              (summary.withCost > 0
-                ? ` · total $${summary.sum.toFixed(4)} across ${summary.withCost} with /cost saved`
-                : ' · no /cost captures yet')
+              (summary.anyCount > 0
+                ? ` · total $${summary.totalSum.toFixed(4)}` +
+                  (summary.apiCount > 0 && summary.subCount > 0
+                    ? ` (API $${summary.apiSum.toFixed(4)} + sub $${summary.subSum.toFixed(4)})`
+                    : summary.apiCount > 0
+                      ? ` across ${summary.apiCount} with /cost`
+                      : ` across ${summary.subCount} with /usage`) +
+                  (summary.weekPct != null ? ` · week ${summary.weekPct}% used` : '')
+                : ' · no cost/usage captures yet')
             : 'Loading…'
         }
         right={
           <View style={styles.headerRight}>
-            {summary && summary.withCost > 0 && (
+            {summary && summary.anyCount > 0 && (
               <View
-                style={[
-                  styles.costBox,
-                  summary.sum > 0 && styles.costBoxActive,
-                ]}
+                style={[styles.costBox, summary.totalSum > 0 && styles.costBoxActive]}
               >
                 <Text style={styles.costLabel}>
                   {filter.trim() ? 'filtered total' : 'project total'}
@@ -100,11 +131,16 @@ export function SessionsScreen({ project, onPick }: Props) {
                 <Text
                   style={[
                     styles.costValue,
-                    summary.sum > 0 && styles.costValueActive,
+                    summary.totalSum > 0 && styles.costValueActive,
                   ]}
                 >
-                  ${summary.sum.toFixed(4)}
+                  ${summary.totalSum.toFixed(4)}
                 </Text>
+                {summary.apiCount > 0 && summary.subCount > 0 && (
+                  <Text style={styles.usageSub}>
+                    API ${summary.apiSum.toFixed(2)} + sub ${summary.subSum.toFixed(2)}
+                  </Text>
+                )}
               </View>
             )}
             <TextInput
@@ -160,47 +196,64 @@ export function SessionsScreen({ project, onPick }: Props) {
                   </View>
                   <Text style={styles.id}>{item.session_id}</Text>
                 </View>
-                <View
-                  style={[
-                    styles.costBox,
-                    item.cost != null && item.cost > 0 && styles.costBoxActive,
-                    (item.cost_stale || item.cost_missing) && styles.costBoxStale,
-                  ]}
-                >
-                  <View style={styles.costLabelRow}>
-                    {(item.cost_stale || item.cost_missing) && (
+                {(() => {
+                  // One merged box — never switch between API $ and
+                  // subscription notional $ by mode, always sum whatever
+                  // exists (a session can have both /cost and /usage
+                  // captures).
+                  const apiVal = item.cost ?? null;
+                  const usageVal = item.usage?.total_cost ?? null;
+                  const hasAny = apiVal != null || usageVal != null;
+                  const rowTotal = (apiVal ?? 0) + (usageVal ?? 0);
+                  return (
+                    <View
+                      style={[
+                        styles.costBox,
+                        hasAny && rowTotal > 0 && styles.costBoxActive,
+                        (item.cost_stale || item.cost_missing) && styles.costBoxStale,
+                      ]}
+                    >
+                      <View style={styles.costLabelRow}>
+                        {(item.cost_stale || item.cost_missing) && (
+                          <Text
+                            style={styles.staleIcon}
+                            accessibilityLabel={
+                              item.cost_missing
+                                ? `no /cost saved yet for ${item.prompts_after_cost ?? '?'} prompt(s) — run /cost in Claude Code`
+                                : item.prompts_after_cost != null
+                                  ? `${item.prompts_after_cost} new prompt(s) since /cost was captured — re-run /cost`
+                                  : 'cost capture is out of date — re-run /cost'
+                            }
+                          >
+                            ⚠
+                          </Text>
+                        )}
+                        <Text style={styles.costLabel}>
+                          {item.cost_missing
+                            ? 'no cost'
+                            : item.cost_stale
+                              ? 'stale cost'
+                              : 'total'}
+                        </Text>
+                      </View>
                       <Text
-                        style={styles.staleIcon}
-                        accessibilityLabel={
-                          item.cost_missing
-                            ? `no /cost saved yet for ${item.prompts_after_cost ?? '?'} prompt(s) — run /cost in Claude Code`
-                            : item.prompts_after_cost != null
-                              ? `${item.prompts_after_cost} new prompt(s) since /cost was captured — re-run /cost`
-                              : 'cost capture is out of date — re-run /cost'
-                        }
+                        style={[
+                          styles.costValue,
+                          hasAny && rowTotal > 0 && styles.costValueActive,
+                          !hasAny && styles.costValueDim,
+                          (item.cost_stale || item.cost_missing) && styles.costValueStale,
+                        ]}
                       >
-                        ⚠
+                        {hasAny ? `$${rowTotal.toFixed(4)}` : '—'}
                       </Text>
-                    )}
-                    <Text style={styles.costLabel}>
-                      {item.cost_missing
-                        ? 'no cost'
-                        : item.cost_stale
-                          ? 'stale cost'
-                          : 'cost'}
-                    </Text>
-                  </View>
-                  <Text
-                    style={[
-                      styles.costValue,
-                      item.cost != null && item.cost > 0 && styles.costValueActive,
-                      (item.cost == null || item.cost === 0) && styles.costValueDim,
-                      (item.cost_stale || item.cost_missing) && styles.costValueStale,
-                    ]}
-                  >
-                    {item.cost != null ? `$${item.cost.toFixed(4)}` : '—'}
-                  </Text>
-                </View>
+                      {apiVal != null && usageVal != null && (
+                        <Text style={styles.usageSub}>
+                          api ${apiVal.toFixed(2)} + sub ${usageVal.toFixed(2)}
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })()}
                 <View style={styles.resumeBox}>
                   <Text style={styles.resumeLabel}>resume</Text>
                   <Text style={styles.resumeCmd} selectable>
@@ -339,6 +392,12 @@ const styles = StyleSheet.create({
   costValueActive: { color: theme.colors.accent },
   costValueDim: { color: theme.colors.textDim },
   costValueStale: { color: theme.colors.warning },
+  usageSub: {
+    color: theme.colors.textDim,
+    fontSize: 10,
+    fontFamily: theme.font.mono,
+    marginTop: 2,
+  },
   resumeBox: {
     backgroundColor: theme.colors.bg,
     borderWidth: 1,

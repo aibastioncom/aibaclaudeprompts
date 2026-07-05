@@ -12,6 +12,7 @@ import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SessionDetailScreen } from './src/screens/SessionDetailScreen';
 
 import { api, Project, Session, VERSION } from './src/api';
+import { SettingsProvider } from './src/settings';
 
 type ViewState =
   | { name: 'projects' }
@@ -20,6 +21,14 @@ type ViewState =
   | { name: 'detail'; project: Project; session: Session };
 
 export default function App() {
+  return (
+    <SettingsProvider>
+      <AppInner />
+    </SettingsProvider>
+  );
+}
+
+function AppInner() {
   const [view, setView] = useState<ViewState>({ name: 'projects' });
   // Forward-navigation stack — populated when goBack runs, drained by
   // goForward. Any fresh navigation (clicking a project/session/crumb)

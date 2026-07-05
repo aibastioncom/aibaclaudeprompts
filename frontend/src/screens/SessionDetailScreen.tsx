@@ -12,6 +12,7 @@ import { theme } from '../theme';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { Stat, StatRow } from '../components/Stat';
+import { FilePathLink } from '../components/FileContentModal';
 import {
   api,
   CombinedSession,
@@ -19,10 +20,15 @@ import {
   CostFileMeta,
   FileMeta,
   Session,
+  StatusInfo,
+  TrackingMode,
+  UsageFileMeta,
+  UsageInfo,
 } from '../api';
 import { ToastKind } from '../components/Toast';
 import { copyToClipboard } from '../clipboard';
 import { repairMojibake } from '../textRepair';
+import { useSettings } from '../settings';
 
 type Notify = (kind: ToastKind, text: string) => void;
 
@@ -31,14 +37,25 @@ type Props = {
   notify: Notify;
 };
 
-type Tab = 'overview' | 'prompts' | 'cost' | 'context' | 'export';
+// A single 'spend' tab covers both /cost and /usage — they're accounted
+// identically (same delta/cumulative/reset math), so the tracking-mode
+// toggle just decides which paste workflow the tab renders, not its name.
+type Tab = 'overview' | 'prompts' | 'spend' | 'context' | 'export';
 
 const NO_NAME_SENTINEL = '<no session name>';
 
 export function SessionDetailScreen({ session, notify }: Props) {
+  const { trackingMode } = useSettings();
   const [tab, setTab] = useState<Tab>('overview');
   const [combined, setCombined] = useState<CombinedSession | null>(null);
   const [combinedErr, setCombinedErr] = useState<string | null>(null);
+  // Latest /usage snapshot (quota % + models) and its cumulative notional
+  // cost. Fetched unconditionally regardless of tracking mode — totals
+  // always combine both signals, the toggle only picks which paste
+  // workflow the Spend tab renders (CostTab vs UsageTab), see combined
+  // `spend` below.
+  const [usageInfo, setUsageInfo] = useState<UsageInfo | null>(null);
+  const [usageTotal, setUsageTotal] = useState<number | null>(null);
   const [version, setVersion] = useState(0);
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
@@ -53,6 +70,27 @@ export function SessionDetailScreen({ session, notify }: Props) {
       .catch((e) => setCombinedErr(String(e)));
   }, [session.session_id, version]);
 
+  const subscription = trackingMode === 'subscription';
+
+  useEffect(() => {
+    api
+      .getUsage(session.session_id)
+      .then((d) => {
+        setUsageInfo(d.latest_usage);
+        setUsageTotal(d.total);
+      })
+      .catch(() => {
+        setUsageInfo(null);
+        setUsageTotal(null);
+      });
+  }, [session.session_id, version]);
+
+  // Combined spend across both signals — cost cumulative ($) + usage
+  // cumulative (notional $) — so no total ever hides a contribution just
+  // because the toggle points at the other tab.
+  const hasSpend = combined != null || usageTotal != null;
+  const spend = (combined?.total ?? 0) + (usageTotal ?? 0);
+
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: theme.spacing.xl }}>
       {!hasName && <NoNameWarning />}
@@ -63,10 +101,17 @@ export function SessionDetailScreen({ session, notify }: Props) {
           <View style={styles.metaRight}>
             <MetaPill label="prompts" value={combined ? String(combined.prompts.length) : '…'} />
             <MetaPill
-              label="cost"
-              value={combined ? `$${combined.total.toFixed(4)}` : '…'}
-              tone={combined && combined.total > 0 ? 'accent' : 'dim'}
+              label="spend"
+              value={hasSpend ? `$${spend.toFixed(4)}` : '…'}
+              tone={hasSpend && spend > 0 ? 'accent' : 'dim'}
             />
+            {usageInfo?.week_percent != null && (
+              <MetaPill
+                label="week"
+                value={`${usageInfo.week_percent}%`}
+                tone="accent"
+              />
+            )}
             <MetaPill
               label="context"
               value={
@@ -83,13 +128,33 @@ export function SessionDetailScreen({ session, notify }: Props) {
       </Card>
 
       {tab === 'overview' && (
-        <OverviewTab combined={combined} error={combinedErr} session={session} />
+        <OverviewTab
+          combined={combined}
+          error={combinedErr}
+          session={session}
+          usageInfo={usageInfo}
+          usageTotal={usageTotal}
+          reloadKey={version}
+          onAfterSave={reload}
+          notify={notify}
+          hasName={hasName}
+        />
       )}
       {tab === 'prompts' && (
         <PromptsTab session={session} reloadKey={version} onAfterSave={reload} notify={notify} />
       )}
-      {tab === 'cost' && (
+      {tab === 'spend' && <MetricModeToggle />}
+      {tab === 'spend' && !subscription && (
         <CostTab
+          session={session}
+          reloadKey={version}
+          onAfterSave={reload}
+          notify={notify}
+          hasName={hasName}
+        />
+      )}
+      {tab === 'spend' && subscription && (
+        <UsageTab
           session={session}
           reloadKey={version}
           onAfterSave={reload}
@@ -115,11 +180,20 @@ export function SessionDetailScreen({ session, notify }: Props) {
 // tabs strip
 // ─────────────────────────────────────────────────────────────────────────
 
-function Tabs({ current, onPick }: { current: Tab; onPick: (t: Tab) => void }) {
+function Tabs({
+  current,
+  onPick,
+}: {
+  current: Tab;
+  onPick: (t: Tab) => void;
+}) {
+  // /cost and /usage are accounted identically now, so there's one "Spend"
+  // tab regardless of tracking mode — the in-tab MetricModeToggle decides
+  // which paste workflow (Cost vs Usage) it renders.
   const tabs: { key: Tab; label: string }[] = [
     { key: 'overview', label: 'Overview' },
     { key: 'prompts', label: 'Prompts' },
-    { key: 'cost', label: 'Cost' },
+    { key: 'spend', label: 'Spend' },
     { key: 'context', label: 'Context' },
     { key: 'export', label: 'Export' },
   ];
@@ -141,6 +215,77 @@ function Tabs({ current, onPick }: { current: Tab; onPick: (t: Tab) => void }) {
           </Pressable>
         );
       })}
+    </View>
+  );
+}
+
+// Inline tracking-mode switch shown at the top of the Spend tab so the user
+// can flip between API and subscription billing without leaving the
+// session. Writes through the global setting (useSettings), shared with
+// the sessions list. /cost and /usage are accounted identically — this
+// only picks which paste workflow the Spend tab renders.
+function MetricModeToggle() {
+  const { trackingMode, setTrackingMode, saving } = useSettings();
+  const options: {
+    key: TrackingMode;
+    icon: string;
+    title: string;
+    description: React.ReactNode;
+  }[] = [
+    {
+      key: 'api',
+      icon: '🔑',
+      title: 'API',
+      description: (
+        <>
+          Pay-as-you-go billing. Tracks $ spend from <Mono>/cost</Mono>.
+        </>
+      ),
+    },
+    {
+      key: 'subscription',
+      icon: '⭐',
+      title: 'Subscription',
+      description: (
+        <>
+          Pro/Max plan. Tracks quota % and notional $ from <Mono>/usage</Mono>.
+        </>
+      ),
+    },
+  ];
+  return (
+    <View style={styles.modeToggle}>
+      <Text style={styles.modeToggleLabel}>Tracking mode</Text>
+      <View style={styles.modeCardRow}>
+        {options.map((o) => {
+          const active = o.key === trackingMode;
+          return (
+            <Pressable
+              key={o.key}
+              onPress={() => {
+                if (!active) void setTrackingMode(o.key);
+              }}
+              disabled={saving}
+              style={(state: any) => [
+                styles.modeCard,
+                active && styles.modeCardActive,
+                !active && state.hovered && styles.modeCardHover,
+              ]}
+            >
+              <View style={styles.modeCardHead}>
+                <Text style={styles.modeCardIcon}>{o.icon}</Text>
+                <Text style={[styles.modeCardTitle, active && styles.modeCardTitleActive]}>
+                  {o.title}
+                </Text>
+                <View style={[styles.modeCardDot, active && styles.modeCardDotActive]}>
+                  {active && <Text style={styles.modeCardDotTick}>✓</Text>}
+                </View>
+              </View>
+              <Text style={styles.modeCardDesc}>{o.description}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }
@@ -198,10 +343,22 @@ function OverviewTab({
   combined,
   error,
   session,
+  usageInfo,
+  usageTotal,
+  reloadKey,
+  onAfterSave,
+  notify,
+  hasName,
 }: {
   combined: CombinedSession | null;
   error: string | null;
   session: Session;
+  usageInfo: UsageInfo | null;
+  usageTotal: number | null;
+  reloadKey: number;
+  onAfterSave: () => void;
+  notify: Notify;
+  hasName: boolean;
 }) {
   if (error) {
     return (
@@ -218,6 +375,13 @@ function OverviewTab({
     );
   }
 
+  // Combined spend across both signals — never hide either contribution
+  // behind the tracking-mode toggle.
+  const spend = combined.total + (usageTotal ?? 0);
+  const hasUsageData =
+    usageInfo != null &&
+    (usageInfo.session_percent != null || usageInfo.week_percent != null);
+
   return (
     <>
       <Card title="At a glance">
@@ -229,11 +393,27 @@ function OverviewTab({
             tone="accent"
           />
           <Stat
-            label="Total cost"
-            value={`$${combined.total.toFixed(4)}`}
-            hint={combined.cost_source ? 'from latest /cost capture' : 'no /cost saved yet'}
-            tone={combined.total > 0 ? 'accent' : 'dim'}
+            label="Total spend"
+            value={`$${spend.toFixed(4)}`}
+            hint={
+              combined.cost_source && usageTotal != null
+                ? 'cost + usage captures combined'
+                : combined.cost_source
+                  ? 'from latest /cost capture'
+                  : usageTotal != null
+                    ? 'from /usage captures (notional)'
+                    : 'no /cost or /usage saved yet'
+            }
+            tone={spend > 0 ? 'accent' : 'dim'}
           />
+          {usageInfo?.week_percent != null && (
+            <Stat
+              label="Weekly limit"
+              value={`${usageInfo.week_percent}%`}
+              hint={usageInfo.week_reset ? `resets ${usageInfo.week_reset}` : undefined}
+              tone="accent"
+            />
+          )}
           <Stat
             label="Context window"
             value={
@@ -251,17 +431,42 @@ function OverviewTab({
         </StatRow>
       </Card>
 
+      {hasUsageData && (
+        <Card title="Subscription usage" subtitle="From the latest /usage capture">
+          <QuotaBar
+            label="Current session"
+            percent={usageInfo!.session_percent}
+            reset={usageInfo!.session_reset}
+          />
+          <QuotaBar
+            label="Current week (all models)"
+            percent={usageInfo!.week_percent}
+            reset={usageInfo!.week_reset}
+          />
+        </Card>
+      )}
+
+      <StatusCard
+        session={session}
+        reloadKey={reloadKey}
+        onAfterSave={onAfterSave}
+        notify={notify}
+        hasName={hasName}
+      />
+
       <Card title="Source files">
-        <KV k="Session file" v={session.file} mono />
+        <KV k="Session file" v={session.file} path={session.file} mono />
         <KV
           k="Latest /cost"
           v={combined.cost_source ?? '— none —'}
+          path={combined.cost_source}
           mono
           dim={!combined.cost_source}
         />
         <KV
           k="Latest /context"
           v={combined.context_source ?? '— none —'}
+          path={combined.context_source}
           mono
           dim={!combined.context_source}
         />
@@ -288,25 +493,29 @@ function KV({
   v,
   mono,
   dim,
+  path,
 }: {
   k: string;
   v: string;
   mono?: boolean;
   dim?: boolean;
+  path?: string | null;
 }) {
+  const valStyle = [
+    styles.kvVal,
+    mono && { fontFamily: theme.font.mono, fontSize: 12 },
+    dim && { color: theme.colors.textDim },
+  ];
   return (
     <View style={styles.kvRow}>
       <Text style={styles.kvKey}>{k}</Text>
-      <Text
-        selectable
-        style={[
-          styles.kvVal,
-          mono && { fontFamily: theme.font.mono, fontSize: 12 },
-          dim && { color: theme.colors.textDim },
-        ]}
-      >
-        {v}
-      </Text>
+      {path ? (
+        <FilePathLink path={path} style={valStyle} />
+      ) : (
+        <Text selectable style={valStyle}>
+          {v}
+        </Text>
+      )}
     </View>
   );
 }
@@ -402,6 +611,99 @@ function PromptsTab({
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// Shared paste classifier — /cost and /usage output both contain a
+// "Total cost" line, so that alone can't tell them apart. The one signal
+// that's unique to /usage is its quota block ("Current session" /
+// "Current week"), which /cost output never has.
+// ─────────────────────────────────────────────────────────────────────────
+
+type PasteIssue =
+  | { kind: 'cross'; switchTo: TrackingMode; message: React.ReactNode }
+  | { kind: 'unrecognized'; message: string };
+
+const QUOTA_BLOCK_RE = /Current (session|week)/i;
+const COST_LINE_RE = /Total cost/i;
+
+function classifyPaste(trimmed: string, expect: 'cost' | 'usage'): PasteIssue | null {
+  if (!trimmed) return null;
+  const hasQuota = QUOTA_BLOCK_RE.test(trimmed);
+  const hasCostLine = COST_LINE_RE.test(trimmed);
+
+  if (expect === 'cost') {
+    if (hasQuota) {
+      return {
+        kind: 'cross',
+        switchTo: 'subscription',
+        message: (
+          <>
+            This looks like <Mono>/usage</Mono> output — it has a "Current
+            session/week" quota section, which <Mono>/cost</Mono> output never
+            does. Save it on the Subscription side instead.
+          </>
+        ),
+      };
+    }
+    if (!hasCostLine) {
+      return {
+        kind: 'unrecognized',
+        message:
+          'Doesn\'t look like /cost output — expected a line containing "Total cost".',
+      };
+    }
+    return null;
+  }
+
+  // expect === 'usage'
+  if (hasCostLine && !hasQuota) {
+    return {
+      kind: 'cross',
+      switchTo: 'api',
+      message: (
+        <>
+          This looks like <Mono>/cost</Mono> output — it has no "Current
+          session/week" quota section, which <Mono>/usage</Mono> output always
+          includes. Save it on the API side instead.
+        </>
+      ),
+    };
+  }
+  if (!hasQuota) {
+    return {
+      kind: 'unrecognized',
+      message:
+        'Doesn\'t look like /usage output — expected "Current session/week" or "Total cost".',
+    };
+  }
+  return null;
+}
+
+function CrossPasteBanner({
+  issue,
+}: {
+  issue: { kind: 'cross'; switchTo: TrackingMode; message: React.ReactNode };
+}) {
+  const { setTrackingMode } = useSettings();
+  const switchLabel = issue.switchTo === 'subscription' ? 'Subscription' : 'API';
+  return (
+    <View style={styles.crossPasteBanner}>
+      <Text style={styles.crossPasteBannerIcon}>⛔</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.crossPasteBannerTitle}>Wrong paste for this tab</Text>
+        <Text style={styles.crossPasteBannerBody}>{issue.message}</Text>
+        <View style={{ marginTop: theme.spacing.sm, alignSelf: 'flex-start' }}>
+          <Button
+            label={`Switch to ${switchLabel} mode`}
+            variant="secondary"
+            size="sm"
+            onPress={() => void setTrackingMode(issue.switchTo)}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // Cost
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -458,10 +760,7 @@ function CostTab({
   const promptsAfterCost = staleFlags.prompts_after_cost;
 
   const trimmed = paste.trim();
-  const validationError =
-    trimmed.length > 0 && !/Total cost/i.test(trimmed)
-      ? "Doesn't look like /cost output — expected a line containing \"Total cost\"."
-      : null;
+  const issue = classifyPaste(trimmed, 'cost');
 
   const onSave = async () => {
     if (!hasName) {
@@ -472,8 +771,8 @@ function CostTab({
       notify('error', 'Paste /cost output first.');
       return;
     }
-    if (validationError) {
-      notify('error', validationError);
+    if (issue) {
+      notify('error', issue.kind === 'cross' ? 'This looks like /usage output.' : issue.message);
       return;
     }
     setSaving(true);
@@ -528,22 +827,20 @@ function CostTab({
         </View>
       )}
       <Card
-        title="Latest /cost"
-        subtitle={latest ? latest.name : 'No cost capture yet'}
-        right={
-          <View style={styles.bigNum}>
-            <Text style={styles.bigNumLabel}>Total</Text>
-            <Text
-              style={[
-                styles.bigNumValue,
-                total != null && total > 0 && { color: theme.colors.accent },
-              ]}
-            >
-              {total != null ? `$${total.toFixed(4)}` : '—'}
-            </Text>
-          </View>
-        }
+        title="Latest spend"
+        subtitle={latest ? latest.name : 'No /cost capture yet'}
       >
+        {latest && <FilePathLink path={latest.path} style={styles.filePath} />}
+        <View style={{ marginBottom: theme.spacing.md, marginTop: latest ? theme.spacing.md : 0 }}>
+          <StatRow>
+            <Stat
+              label="Total spend"
+              value={total != null ? `$${total.toFixed(4)}` : '—'}
+              hint="actual — cumulative across /cost captures"
+              tone={total != null && total > 0 ? 'accent' : 'dim'}
+            />
+          </StatRow>
+        </View>
         <Text style={styles.helper}>
           Run <Mono>/cost</Mono> in Claude Code, copy the output, paste below.
         </Text>
@@ -558,11 +855,12 @@ function CostTab({
           placeholderTextColor={theme.colors.textDim}
           style={[
             styles.textarea,
-            validationError && { borderColor: theme.colors.danger },
+            issue && { borderColor: theme.colors.danger },
           ]}
         />
-        {validationError && (
-          <Text style={styles.validationError}>{validationError}</Text>
+        {issue?.kind === 'cross' && <CrossPasteBanner issue={issue} />}
+        {issue?.kind === 'unrecognized' && (
+          <Text style={styles.validationError}>{issue.message}</Text>
         )}
         <Checkbox
           checked={segmentReset}
@@ -574,7 +872,7 @@ function CostTab({
             label="Save /cost"
             onPress={onSave}
             loading={saving}
-            disabled={!hasName || !trimmed || !!validationError}
+            disabled={!hasName || !trimmed || !!issue}
           />
           <Button
             label="Clear"
@@ -585,15 +883,26 @@ function CostTab({
         </View>
       </Card>
 
-      <CostHistoryCard files={saved} />
+      <CostLikeHistoryCard files={saved} command="/cost" />
     </>
   );
 }
 
-function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
+// Shared by CostTab and UsageTab: both /cost's and /usage's "Total cost"
+// line accrue cumulatively within a continuous session, so they're
+// accounted — and named — identically as "spend"; `command` (e.g. "/cost"
+// or "/usage") only changes which slash command the reset-banner copy
+// references.
+function CostLikeHistoryCard({
+  files,
+  command,
+}: {
+  files: (CostFileMeta | UsageFileMeta)[];
+  command: string;
+}) {
   if (files.length === 0) {
     return (
-      <Card title="Saved cost files" subtitle="0 file(s)">
+      <Card title="Saved spend files" subtitle="0 file(s)">
         <Text style={styles.empty}>Paste and save above to create one.</Text>
       </Card>
     );
@@ -615,7 +924,7 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
 
   return (
     <Card
-      title={showHistory ? 'Cost history' : 'Saved cost files'}
+      title={showHistory ? 'Spend history' : 'Saved spend files'}
       subtitle={
         `${files.length} capture(s) · newest first` +
         (anyReset ? ' · session reset detected' : '')
@@ -633,12 +942,12 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
                   Claude session reset detected
                 </Text>
                 <Text style={styles.resetBody}>
-                  Claude's <Mono>/cost</Mono> dropped here (${(f.total ?? 0).toFixed(4)}{' '}
+                  Claude's <Mono>{command}</Mono> dropped here (${(f.total ?? 0).toFixed(4)}{' '}
                   vs the prior capture) — the session was reset
                   (<Mono>/clear</Mono>, <Mono>/compact</Mono>, or a fresh
                   process). This starts a fresh segment, so its full total
                   is added to the cumulative; continuous captures only add
-                  their increase since <Mono>/cost</Mono> is already
+                  their increase since <Mono>{command}</Mono> is already
                   cumulative within a session.
                 </Text>
               </View>
@@ -653,8 +962,8 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
                   You marked this capture as a fresh session — its full
                   ${(f.total ?? 0).toFixed(4)} is counted, not the increase
                   over the prior capture. Use this when the session was reset
-                  behind a rising <Mono>/cost</Mono> (a resume that restarted
-                  the counter at $0 without the total dropping).
+                  behind a rising <Mono>{command}</Mono> (a resume that
+                  restarted the counter at $0 without the total dropping).
                 </Text>
               </View>
             )}
@@ -672,9 +981,7 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
                     <Text style={styles.historyResetBadge}>FRESH</Text>
                   )}
                 </View>
-                <Text style={styles.filePath} selectable>
-                  {f.name}
-                </Text>
+                <FilePathLink path={f.path} style={styles.filePath} />
                 <Text style={styles.fileMeta}>
                   {fmtBytes(f.size)}
                   {f.cumulative != null && f.total != null &&
@@ -710,6 +1017,346 @@ function CostHistoryCard({ files }: { files: CostFileMeta[] }) {
           </React.Fragment>
         );
       })}
+    </Card>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Usage (subscription /usage)
+// ─────────────────────────────────────────────────────────────────────────
+
+function QuotaBar({
+  label,
+  percent,
+  reset,
+}: {
+  label: string;
+  percent: string | null;
+  reset: string | null;
+}) {
+  const pct = percent != null ? Math.max(0, Math.min(100, parseFloat(percent))) : null;
+  const near = pct != null && pct >= 80;
+  return (
+    <View style={styles.quotaRow}>
+      <View style={styles.quotaHead}>
+        <Text style={styles.quotaLabel}>{label}</Text>
+        <Text
+          style={[
+            styles.quotaPct,
+            pct != null && { color: near ? theme.colors.warning : theme.colors.accent },
+          ]}
+        >
+          {percent != null ? `${percent}% used` : '—'}
+        </Text>
+      </View>
+      <View style={styles.quotaTrack}>
+        <View
+          style={[
+            styles.quotaFill,
+            { width: `${pct ?? 0}%` as any },
+            near && { backgroundColor: theme.colors.warning },
+          ]}
+        />
+      </View>
+      {reset && <Text style={styles.quotaReset}>Resets {reset}</Text>}
+    </View>
+  );
+}
+
+function ModelTable({ models }: { models: UsageInfo['models'] }) {
+  if (!models || models.length === 0) return null;
+  return (
+    <View style={styles.modelTable}>
+      <View style={[styles.modelRow, styles.modelHeadRow]}>
+        <Text style={[styles.modelCellName, styles.modelHeadCell]}>Model</Text>
+        <Text style={[styles.modelCell, styles.modelHeadCell]}>in</Text>
+        <Text style={[styles.modelCell, styles.modelHeadCell]}>out</Text>
+        <Text style={[styles.modelCell, styles.modelHeadCell]}>cache r</Text>
+        <Text style={[styles.modelCell, styles.modelHeadCell]}>cache w</Text>
+        <Text style={[styles.modelCell, styles.modelHeadCell]}>cost</Text>
+      </View>
+      {models.map((m) => (
+        <View key={m.name} style={styles.modelRow}>
+          <Text style={styles.modelCellName} selectable>
+            {m.name}
+          </Text>
+          <Text style={styles.modelCell}>{m.input}</Text>
+          <Text style={styles.modelCell}>{m.output}</Text>
+          <Text style={styles.modelCell}>{m.cache_read}</Text>
+          <Text style={styles.modelCell}>{m.cache_write}</Text>
+          <Text style={styles.modelCell}>{m.cost != null ? `$${m.cost}` : '—'}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function UsageTab({
+  session,
+  reloadKey,
+  onAfterSave,
+  notify,
+  hasName,
+}: {
+  session: Session;
+  reloadKey: number;
+  onAfterSave: () => void;
+  notify: Notify;
+  hasName: boolean;
+}) {
+  const [latest, setLatest] = useState<FileMeta | null>(null);
+  const [usage, setUsage] = useState<UsageInfo | null>(null);
+  // Cumulative notional cost across all /usage captures — same delta/reset
+  // accounting as the Cost tab's `total` (see backend _enrich_with_cumulative).
+  const [total, setTotal] = useState<number | null>(null);
+  const [saved, setSaved] = useState<UsageFileMeta[]>([]);
+  const [paste, setPaste] = useState('');
+  const [saving, setSaving] = useState(false);
+  // User-set: mark the pasted capture as a fresh segment (count its full
+  // total, not the delta). Mirrors CostTab's checkbox — /usage's "Total
+  // cost" line accrues the same way /cost's does.
+  const [segmentReset, setSegmentReset] = useState(false);
+
+  useEffect(() => {
+    api.getUsage(session.session_id).then((d) => {
+      setLatest(d.latest);
+      setUsage(d.latest_usage);
+      setTotal(d.total);
+      setSaved(d.saved_files);
+    });
+  }, [session.session_id, reloadKey]);
+
+  const trimmed = paste.trim();
+  const issue = classifyPaste(trimmed, 'usage');
+
+  const onSave = async () => {
+    if (!hasName) {
+      notify('error', 'Session has no name — run /rename in Claude Code first.');
+      return;
+    }
+    if (!trimmed) {
+      notify('error', 'Paste /usage output first.');
+      return;
+    }
+    if (issue) {
+      notify('error', issue.kind === 'cross' ? 'This looks like /cost output.' : issue.message);
+      return;
+    }
+    setSaving(true);
+    try {
+      const r = await api.saveUsage(session.session_id, paste, segmentReset);
+      const p = r.parsed;
+      notify(
+        'success',
+        p && p.week_percent != null
+          ? `Saved — week ${p.week_percent}% used`
+          : p && p.total_cost != null
+            ? `Saved $${p.total_cost}`
+            : 'Saved (usage fields not found)',
+      );
+      setPaste('');
+      setSegmentReset(false);
+      onAfterSave();
+    } catch (e) {
+      notify('error', String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Card
+        title="Latest spend"
+        subtitle={latest ? latest.name : 'No /usage capture yet'}
+      >
+        {latest && <FilePathLink path={latest.path} style={styles.filePath} />}
+        <View style={{ marginBottom: theme.spacing.md, marginTop: latest ? theme.spacing.md : 0 }}>
+          <StatRow>
+            <Stat
+              label="Total spend"
+              value={total != null ? `$${total.toFixed(4)}` : '—'}
+              hint="notional — cumulative across /usage captures, same accounting as /cost"
+              tone={total != null && total > 0 ? 'accent' : 'dim'}
+            />
+          </StatRow>
+        </View>
+        {usage ? (
+          <>
+            <QuotaBar
+              label="Current session"
+              percent={usage.session_percent}
+              reset={usage.session_reset}
+            />
+            <QuotaBar
+              label="Current week (all models)"
+              percent={usage.week_percent}
+              reset={usage.week_reset}
+            />
+            {(usage.duration_api || usage.duration_wall) && (
+              <Text style={styles.usageMeta}>
+                {usage.duration_api ? `API ${usage.duration_api}` : ''}
+                {usage.duration_api && usage.duration_wall ? '  ·  ' : ''}
+                {usage.duration_wall ? `wall ${usage.duration_wall}` : ''}
+                {usage.lines_added != null
+                  ? `  ·  +${usage.lines_added}/-${usage.lines_removed ?? 0} lines`
+                  : ''}
+              </Text>
+            )}
+            <ModelTable models={usage.models} />
+          </>
+        ) : (
+          <Text style={styles.helper}>
+            Run <Mono>/usage</Mono> in Claude Code, copy the full output, paste
+            below. This tracks your subscription rate-limit quota (session +
+            weekly “% used”) — the dollar figure it shows is notional and is
+            summed into your total spend wherever a grand total is shown.
+          </Text>
+        )}
+      </Card>
+
+      <Card title="Paste /usage output">
+        <TextInput
+          value={paste}
+          onChangeText={(t) => setPaste(repairMojibake(t))}
+          multiline
+          placeholder={'Total cost: $0.07\n…\nCurrent week (all models)\n  12% used\nResets …'}
+          placeholderTextColor={theme.colors.textDim}
+          style={[
+            styles.textarea,
+            issue && { borderColor: theme.colors.danger },
+          ]}
+        />
+        {issue?.kind === 'cross' && <CrossPasteBanner issue={issue} />}
+        {issue?.kind === 'unrecognized' && (
+          <Text style={styles.validationError}>{issue.message}</Text>
+        )}
+        <Checkbox
+          checked={segmentReset}
+          onToggle={() => setSegmentReset((v) => !v)}
+          label="Fresh segment — count full amount (session was reset since last capture)"
+        />
+        <View style={styles.actions}>
+          <Button
+            label="Save /usage"
+            onPress={onSave}
+            loading={saving}
+            disabled={!hasName || !trimmed || !!issue}
+          />
+          <Button
+            label="Clear"
+            variant="ghost"
+            onPress={() => setPaste('')}
+            disabled={!paste}
+          />
+        </View>
+      </Card>
+
+      <CostLikeHistoryCard files={saved} command="/usage" />
+    </>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Status (/status metadata)
+// ─────────────────────────────────────────────────────────────────────────
+
+function StatusCard({
+  session,
+  reloadKey,
+  onAfterSave,
+  notify,
+  hasName,
+}: {
+  session: Session;
+  reloadKey: number;
+  onAfterSave: () => void;
+  notify: Notify;
+  hasName: boolean;
+}) {
+  const [status, setStatus] = useState<StatusInfo | null>(null);
+  const [paste, setPaste] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    api
+      .getStatus(session.session_id)
+      .then((d) => setStatus(d.latest_status))
+      .catch(() => setStatus(null));
+  }, [session.session_id, reloadKey]);
+
+  const trimmed = paste.trim();
+
+  const onSave = async () => {
+    if (!hasName) {
+      notify('error', 'Session has no name — run /rename in Claude Code first.');
+      return;
+    }
+    if (!trimmed) {
+      notify('error', 'Paste /status output first.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const r = await api.saveStatus(session.session_id, paste);
+      notify('success', r.parsed?.version ? `Saved — v${r.parsed.version}` : 'Saved /status');
+      setPaste('');
+      setOpen(false);
+      onAfterSave();
+    } catch (e) {
+      notify('error', String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card
+      title="Claude Code /status"
+      subtitle={status ? 'Provenance from the latest /status capture' : 'No /status captured yet'}
+      right={
+        <Button
+          label={open ? 'Close' : status ? 'Update' : 'Add /status'}
+          variant="secondary"
+          size="sm"
+          onPress={() => setOpen((v) => !v)}
+        />
+      }
+    >
+      {status && (
+        <>
+          <KV k="Version" v={status.version ?? '—'} mono dim={!status.version} />
+          <KV k="Model" v={status.model ?? '—'} dim={!status.model} />
+          <KV k="MCP servers" v={status.mcp ?? '—'} dim={!status.mcp} />
+        </>
+      )}
+      {open && (
+        <View style={{ marginTop: theme.spacing.md }}>
+          <TextInput
+            value={paste}
+            onChangeText={(t) => setPaste(repairMojibake(t))}
+            multiline
+            placeholder={'Version:  2.1.185\nModel:  …\nMCP servers:  …'}
+            placeholderTextColor={theme.colors.textDim}
+            style={styles.textarea}
+          />
+          <View style={styles.actions}>
+            <Button
+              label="Save /status"
+              onPress={onSave}
+              loading={saving}
+              disabled={!hasName || !trimmed}
+            />
+            <Button
+              label="Clear"
+              variant="ghost"
+              onPress={() => setPaste('')}
+              disabled={!paste}
+            />
+          </View>
+        </View>
+      )}
     </Card>
   );
 }
@@ -805,6 +1452,12 @@ function ContextTab({
           </View>
         }
       >
+        {latest && (
+          <FilePathLink
+            path={latest.path}
+            style={[styles.filePath, { marginBottom: theme.spacing.md }]}
+          />
+        )}
         {usage?.human_readable ? (
           <View style={styles.codeBlock}>
             <Text style={styles.code} selectable>
@@ -926,9 +1579,7 @@ function SavedFilesCard({
         files.map((f) => (
           <View key={f.path} style={styles.fileRow}>
             <Text style={styles.fileName}>{f.name}</Text>
-            <Text style={styles.filePath} selectable>
-              {f.path}
-            </Text>
+            <FilePathLink path={f.path} style={styles.filePath} />
             <Text style={styles.fileMeta}>
               {fmtBytes(f.size)} · {fmtMtime(f.mtime)}
             </Text>
@@ -983,7 +1634,12 @@ function fmtMtime(t: number): string {
 // ─────────────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-  metaRight: { flexDirection: 'row', gap: theme.spacing.sm } as any,
+  metaRight: {
+    flexDirection: 'row',
+    gap: theme.spacing.sm,
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+  } as any,
 
   pill: {
     borderWidth: 1,
@@ -1234,6 +1890,36 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
 
+  crossPasteBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: theme.spacing.md,
+    borderWidth: 1,
+    borderColor: theme.colors.danger,
+    borderLeftWidth: 4,
+    borderLeftColor: theme.colors.danger,
+    backgroundColor: theme.colors.panel,
+    padding: theme.spacing.md,
+    borderRadius: theme.radius.sm,
+    marginTop: theme.spacing.sm,
+  } as any,
+  crossPasteBannerIcon: {
+    color: theme.colors.danger,
+    fontSize: 20,
+    lineHeight: 22,
+  },
+  crossPasteBannerTitle: {
+    color: theme.colors.danger,
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  crossPasteBannerBody: {
+    color: theme.colors.text,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+
   checkboxRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1261,4 +1947,131 @@ const styles = StyleSheet.create({
   },
   checkboxTick: { color: '#fff', fontSize: 12, fontWeight: '700', lineHeight: 14 },
   checkboxLabel: { flex: 1, color: theme.colors.text, fontSize: 12 } as any,
+
+  modeToggle: {
+    marginBottom: theme.spacing.lg,
+  },
+  modeToggleLabel: {
+    color: theme.colors.textDim,
+    fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    fontWeight: '700',
+    marginBottom: theme.spacing.sm,
+  },
+  modeCardRow: {
+    flexDirection: 'row',
+    gap: theme.spacing.md,
+    flexWrap: 'wrap',
+  } as any,
+  modeCard: {
+    flex: 1,
+    minWidth: 220,
+    backgroundColor: theme.colors.bg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
+  },
+  modeCardActive: {
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentDim,
+  },
+  modeCardHover: { borderColor: theme.colors.textDim },
+  modeCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    marginBottom: 4,
+  } as any,
+  modeCardIcon: { fontSize: 18 },
+  modeCardTitle: {
+    flex: 1,
+    color: theme.colors.text,
+    fontSize: 14,
+    fontWeight: '700',
+  } as any,
+  modeCardTitleActive: { color: theme.colors.accent },
+  modeCardDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.inputBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  } as any,
+  modeCardDotActive: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  modeCardDotTick: { color: '#fff', fontSize: 11, fontWeight: '700', lineHeight: 13 },
+  modeCardDesc: { color: theme.colors.textDim, fontSize: 12, lineHeight: 17 },
+
+  quotaRow: { marginBottom: theme.spacing.md },
+  quotaHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: theme.spacing.xs,
+  } as any,
+  quotaLabel: { color: theme.colors.text, fontSize: 13, fontWeight: '600' },
+  quotaPct: {
+    color: theme.colors.textDim,
+    fontSize: 12,
+    fontFamily: theme.font.mono,
+    fontWeight: '700',
+  },
+  quotaTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: theme.colors.bg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    overflow: 'hidden',
+  },
+  quotaFill: {
+    height: '100%',
+    backgroundColor: theme.colors.accent,
+    borderRadius: 4,
+  } as any,
+  quotaReset: { color: theme.colors.textDim, fontSize: 11, marginTop: 4 },
+
+  usageMeta: {
+    color: theme.colors.textDim,
+    fontSize: 12,
+    fontFamily: theme.font.mono,
+    marginBottom: theme.spacing.md,
+  },
+
+  modelTable: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.sm,
+    overflow: 'hidden',
+  },
+  modelRow: {
+    flexDirection: 'row',
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+    paddingVertical: theme.spacing.sm,
+    paddingHorizontal: theme.spacing.sm,
+    gap: theme.spacing.sm,
+  } as any,
+  modelHeadRow: { backgroundColor: theme.colors.bg },
+  modelHeadCell: { color: theme.colors.textDim, fontWeight: '700' },
+  modelCellName: {
+    flex: 2,
+    color: theme.colors.text,
+    fontSize: 12,
+    fontFamily: theme.font.mono,
+  },
+  modelCell: {
+    flex: 1,
+    color: theme.colors.text,
+    fontSize: 12,
+    fontFamily: theme.font.mono,
+    textAlign: 'right',
+  } as any,
 });
