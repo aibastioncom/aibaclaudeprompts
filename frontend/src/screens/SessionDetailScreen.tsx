@@ -12,6 +12,7 @@ import { theme } from '../theme';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { Stat, StatRow } from '../components/Stat';
+import { FilePathLink } from '../components/FileContentModal';
 import {
   api,
   CombinedSession,
@@ -454,16 +455,18 @@ function OverviewTab({
       />
 
       <Card title="Source files">
-        <KV k="Session file" v={session.file} mono />
+        <KV k="Session file" v={session.file} path={session.file} mono />
         <KV
           k="Latest /cost"
           v={combined.cost_source ?? '— none —'}
+          path={combined.cost_source}
           mono
           dim={!combined.cost_source}
         />
         <KV
           k="Latest /context"
           v={combined.context_source ?? '— none —'}
+          path={combined.context_source}
           mono
           dim={!combined.context_source}
         />
@@ -490,25 +493,29 @@ function KV({
   v,
   mono,
   dim,
+  path,
 }: {
   k: string;
   v: string;
   mono?: boolean;
   dim?: boolean;
+  path?: string | null;
 }) {
+  const valStyle = [
+    styles.kvVal,
+    mono && { fontFamily: theme.font.mono, fontSize: 12 },
+    dim && { color: theme.colors.textDim },
+  ];
   return (
     <View style={styles.kvRow}>
       <Text style={styles.kvKey}>{k}</Text>
-      <Text
-        selectable
-        style={[
-          styles.kvVal,
-          mono && { fontFamily: theme.font.mono, fontSize: 12 },
-          dim && { color: theme.colors.textDim },
-        ]}
-      >
-        {v}
-      </Text>
+      {path ? (
+        <FilePathLink path={path} style={valStyle} />
+      ) : (
+        <Text selectable style={valStyle}>
+          {v}
+        </Text>
+      )}
     </View>
   );
 }
@@ -823,7 +830,8 @@ function CostTab({
         title="Latest spend"
         subtitle={latest ? latest.name : 'No /cost capture yet'}
       >
-        <View style={{ marginBottom: theme.spacing.md }}>
+        {latest && <FilePathLink path={latest.path} style={styles.filePath} />}
+        <View style={{ marginBottom: theme.spacing.md, marginTop: latest ? theme.spacing.md : 0 }}>
           <StatRow>
             <Stat
               label="Total spend"
@@ -973,9 +981,7 @@ function CostLikeHistoryCard({
                     <Text style={styles.historyResetBadge}>FRESH</Text>
                   )}
                 </View>
-                <Text style={styles.filePath} selectable>
-                  {f.name}
-                </Text>
+                <FilePathLink path={f.path} style={styles.filePath} />
                 <Text style={styles.fileMeta}>
                   {fmtBytes(f.size)}
                   {f.cumulative != null && f.total != null &&
@@ -1164,7 +1170,8 @@ function UsageTab({
         title="Latest spend"
         subtitle={latest ? latest.name : 'No /usage capture yet'}
       >
-        <View style={{ marginBottom: theme.spacing.md }}>
+        {latest && <FilePathLink path={latest.path} style={styles.filePath} />}
+        <View style={{ marginBottom: theme.spacing.md, marginTop: latest ? theme.spacing.md : 0 }}>
           <StatRow>
             <Stat
               label="Total spend"
@@ -1445,6 +1452,12 @@ function ContextTab({
           </View>
         }
       >
+        {latest && (
+          <FilePathLink
+            path={latest.path}
+            style={[styles.filePath, { marginBottom: theme.spacing.md }]}
+          />
+        )}
         {usage?.human_readable ? (
           <View style={styles.codeBlock}>
             <Text style={styles.code} selectable>
@@ -1566,9 +1579,7 @@ function SavedFilesCard({
         files.map((f) => (
           <View key={f.path} style={styles.fileRow}>
             <Text style={styles.fileName}>{f.name}</Text>
-            <Text style={styles.filePath} selectable>
-              {f.path}
-            </Text>
+            <FilePathLink path={f.path} style={styles.filePath} />
             <Text style={styles.fileMeta}>
               {fmtBytes(f.size)} · {fmtMtime(f.mtime)}
             </Text>
