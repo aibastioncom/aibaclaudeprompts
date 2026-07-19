@@ -10,6 +10,8 @@ React Native Web frontend can:
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import logging
 import os
 import re
@@ -35,6 +37,7 @@ if str(UTILS_DIR) not in sys.path:
 import ftfy
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel
 
 import claude_find_sesion_id as finder
@@ -88,7 +91,36 @@ def _save_settings(settings: dict) -> None:
     SETTINGS_PATH.write_text(_json.dumps(settings, indent=2), encoding="utf-8")
 
 
-app = FastAPI(title="aibaclaudeprompts backend", version=APP_VERSION)
+# MCP server (local usage tools): created here, ahead of the FastAPI app,
+# because the app's lifespan must start the MCP session manager's task
+# group -- Starlette doesn't auto-run a mounted sub-app's own lifespan, so
+# it has to be wired into the parent app's lifespan explicitly. Tool
+# definitions and the actual app.mount() call are further down, after the
+# route functions they call (get_cost, save_cost, PasteBody) are defined.
+#
+# Final effective path is /mcp/mcp (mounted at "/mcp", the SDK's own
+# streamable_http_app() route is *also* "/mcp" by default) -- deliberately
+# NOT collapsed to a bare "/mcp": Mount("/mcp") requires a literal "/" after
+# the prefix to match at all (Starlette compiles it as "/mcp/{path:path}"),
+# so a bare "/mcp" request 307-redirects to "/mcp/" first. httpx (which the
+# `mcp` SDK's client uses) does not follow redirects by default, so relying
+# on that redirect would silently break real MCP clients. "/mcp/mcp" matches
+# directly with no redirect involved. Also can't mount at "/" instead (which
+# would sidestep this) -- the frontend static files further down are also
+# mounted at "/" as a catch-all in Docker, and Starlette stops at the first
+# full-match route, so an MCP mount at "/" would swallow every frontend
+# request before it ever reached StaticFiles.
+mcp_server = FastMCP("aibaclaudeprompts")
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    async with contextlib.AsyncExitStack() as stack:
+        await stack.enter_async_context(mcp_server.session_manager.run())
+        yield
+
+
+app = FastAPI(title="aibaclaudeprompts backend", version=APP_VERSION, lifespan=_lifespan)
 
 # Expo web dev server runs on :8081 by default; allow anything in dev.
 app.add_middleware(
@@ -120,6 +152,176 @@ def _session_by_id(session_id: str) -> dict:
         "session_name": finder.read_session_name(f) or "<no session name>",
         "file": str(f),
     }
+
+
+# How close two candidate sessions' mtimes have to be before "most recently
+# modified" is treated as too ambiguous to guess -- see
+# _resolve_target_session. Env-overridable so it can be tuned without a
+# code change if real-world concurrent-session usage needs it.
+_AMBIGUOUS_SESSION_WINDOW_SECONDS = float(
+    os.environ.get("AIBACLAUDEPROMPTS_AMBIGUOUS_SESSION_WINDOW_SECONDS", "30")
+)
+
+
+def _resolve_target_session(project: Optional[str], session_id: Optional[str]) -> dict:
+    """Session lookup for the MCP usage tools. An explicit session_id is
+    exact; otherwise resolve "current" by recency (the most recently
+    modified .jsonl, optionally narrowed to one project) rather than
+    trying to decode a cwd into Claude's ~/.claude/projects/ directory
+    naming scheme, which isn't documented or reversible anywhere in this
+    repo (project_display_name just returns the raw dirname).
+
+    Recency-resolution is only trustworthy when there's a clear winner. If
+    the top two candidates' mtimes are within
+    _AMBIGUOUS_SESSION_WINDOW_SECONDS of each other, two sessions are
+    plausibly being worked on concurrently right now -- refuse to guess
+    and raise instead of silently picking one (this is exactly how a real
+    incident happened: two Claude Code sessions open on the same project,
+    both actively appended to within ~1s of each other, "most recent"
+    silently picked the wrong one and save_cost wrote a sidecar under the
+    wrong session's identity). A single session's own repeated writes
+    never trigger this -- only one file per session_id is ever a
+    candidate; it only fires when a second, genuinely distinct session
+    was also just touched."""
+    if session_id:
+        return _session_by_id(session_id)
+    projects = [_project_by_name(project)] if project else finder.get_projects()
+    candidates = [s for p in projects for s in finder.get_sessions(p)]
+    if not candidates:
+        raise HTTPException(status_code=404, detail="No sessions found")
+    ranked = sorted(
+        candidates, key=lambda s: Path(s["file"]).stat().st_mtime, reverse=True
+    )
+    if len(ranked) > 1:
+        top_mtime = Path(ranked[0]["file"]).stat().st_mtime
+        runner_up_mtime = Path(ranked[1]["file"]).stat().st_mtime
+        gap = top_mtime - runner_up_mtime
+        if gap < _AMBIGUOUS_SESSION_WINDOW_SECONDS:
+            log.info(
+                "resolve_target_session: ambiguous recency -- %s and %s were "
+                "both modified within %.1fs of each other (threshold %.1fs), "
+                "refusing to guess",
+                ranked[0]["session_id"],
+                ranked[1]["session_id"],
+                gap,
+                _AMBIGUOUS_SESSION_WINDOW_SECONDS,
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Multiple sessions were modified within "
+                    f"{_AMBIGUOUS_SESSION_WINDOW_SECONDS:.0f}s of each other -- "
+                    f"most recent: '{ranked[0]['session_name']}' "
+                    f"[{ranked[0]['session_id']}], next: "
+                    f"'{ranked[1]['session_name']}' [{ranked[1]['session_id']}]. "
+                    "Refusing to guess which is 'current'. Pass an explicit "
+                    "session_id (reuse one you already resolved earlier in "
+                    "this conversation, e.g. from a prior check_saved_cost/"
+                    "check_checkpoint_cost/list_sessions call, if you have "
+                    "one) or a project to narrow the match."
+                ),
+            )
+    return ranked[0]
+
+
+_CLAUDE_JSON_PATH = Path.home() / ".claude.json"
+
+
+def _claude_json_last_cost_for_session(session_id: str) -> Optional[dict]:
+    """Cross-reference Claude Code's own per-project cost checkpoint
+    (written to ~/.claude.json on session end/backgrounding) against a
+    session id, by matching lastSessionId -- this sidesteps decoding the
+    project-dirname encoding entirely. Returns None if ~/.claude.json
+    isn't present (e.g. the optional Docker bind mount for it wasn't set
+    up) or no project checkpoint matches this exact session yet (the
+    field lags a still-running session until its next checkpoint)."""
+    import json as _json
+
+    try:
+        data = _json.loads(_CLAUDE_JSON_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for project in data.get("projects", {}).values():
+        if project.get("lastSessionId") == session_id:
+            return {
+                "last_cost": project.get("lastCost"),
+                "last_start_time": project.get("lastStartTime"),
+                "last_duration_ms": project.get("lastDuration"),
+            }
+    return None
+
+
+_STATUSLINE_COST_DIR = Path.home() / ".claude" / "statusline-cost"
+
+
+def _statusline_live_cost_for_session(session_id: str) -> Optional[dict]:
+    """The live $ cost this machine's statusline hook last saw for this
+    exact session -- see STATUSLINE_NOTES.md. Claude Code re-renders the
+    statusline after every assistant message (and a few other events),
+    each time piping the session's live cost.total_cost_usd to the
+    configured statusline script on stdin; ~/.claude/statusline-command.sh
+    on this machine additionally writes that number to
+    ~/.claude/statusline-cost/<session_id>.json as a side effect, which is
+    the ONLY place Claude Code's true live in-process cost ever lands on
+    disk (it is never checkpointed to ~/.claude.json until session end/
+    backgrounding -- see _claude_json_last_cost_for_session). Returns None
+    if the statusline hasn't fired for this session yet, or this machine's
+    statusline-command.sh doesn't have the write-out (e.g. a fresh install
+    that hasn't been set up per STATUSLINE_NOTES.md)."""
+    f = _STATUSLINE_COST_DIR / f"{session_id}.json"
+    if not f.exists():
+        return None
+    import json as _json
+
+    try:
+        data = _json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return {
+        "cost_usd": data.get("cost_usd"),
+        "updated_at": data.get("updated_at"),
+    }
+
+
+def _mcp_detect_process_restart(session: dict, checkpoint: Optional[dict]) -> bool:
+    """True only when we have unambiguous proof a different Claude Code
+    process has checkpointed since the last MCP-originated /cost save --
+    the current checkpoint's last_start_time differs from the
+    Process Start recorded in the latest existing sidecar. This can't
+    catch every reset (Claude Code only checkpoints on session end/
+    backgrounding, so a live-counter reset with no new checkpoint yet is
+    invisible here too -- same limitation _enrich_with_cumulative's
+    drop-only heuristic has), but when it *does* fire there's no
+    ambiguity: a different process wrote that checkpoint, so this capture
+    must be a fresh segment even if its raw value reads higher than the
+    last one (the case the drop heuristic alone would miss). Returns
+    False (not True) when either timestamp is unavailable, to avoid
+    forcing a reset off a missing baseline."""
+    if not checkpoint or checkpoint.get("last_start_time") is None:
+        return False
+    latest = combined_mod._find_latest_sidecar(Path(session["file"]), "cost")
+    if latest is None:
+        return False
+    previous_start = combined_mod.parse_process_start_from_cost_file(latest)
+    if previous_start is None:
+        return False
+    return checkpoint["last_start_time"] != previous_start
+
+
+def _mcp_detect_duplicate_total(session: dict, new_total: Optional[float]) -> bool:
+    """True when new_total exactly matches the latest existing capture's
+    parsed total -- a strong signal this is a stale/carried-over figure
+    rather than a genuine fresh /cost reading (real cumulative spend
+    essentially never lands on the identical cent twice). Guards against
+    an agent (or human) re-saving an old total under the mistaken
+    impression it reflects current spend -- see _mcp_save_cost."""
+    if new_total is None:
+        return False
+    latest = combined_mod._find_latest_sidecar(Path(session["file"]), "cost")
+    if latest is None:
+        return False
+    prev_total = combined_mod.parse_total_from_cost_file(latest)
+    return prev_total is not None and abs(prev_total - new_total) < 1e-9
 
 
 def _file_meta(p: Path) -> dict:
@@ -173,9 +375,12 @@ def _cost_file_meta(p: Path) -> dict:
     capture time from the file's ``Saved at:`` header (see
     ``_cost_saved_at``). Used everywhere a cost sidecar's FileMeta is
     returned to the UI so the displayed save-time matches the
-    stale-detection comparison point."""
+    stale-detection comparison point. Also adds ``saved_via`` (``"mcp"``
+    or ``None``) so the UI can badge captures saved through the MCP
+    server's save_cost tool, distinct from the web UI's paste box."""
     meta = _file_meta(p)
     meta["mtime"] = _cost_saved_at(p)
+    meta["saved_via"] = combined_mod.parse_saved_via_from_cost_file(p)
     return meta
 
 
@@ -362,6 +567,13 @@ class PasteBody(BaseModel):
     # Ignored by the prompts/context/usage/status save endpoints that reuse
     # this model.
     segment_reset: bool = False
+    # Cost-save only, MCP-set (the web UI never sends these): provenance
+    # ("mcp") and the Claude Code process-start timestamp seen at save
+    # time, both written through to the sidecar by cost_mod.save_cost_to_file
+    # -- see _mcp_save_cost / _mcp_detect_process_restart in the MCP
+    # section below. Also ignored by the non-cost save endpoints.
+    saved_via: Optional[str] = None
+    recorded_process_start: Optional[float] = None
 
 
 class SettingsBody(BaseModel):
@@ -405,41 +617,43 @@ def put_settings(body: SettingsBody) -> dict:
     return settings
 
 
+def _project_cost_rollup(p: Path) -> dict:
+    """Segment-aware $ cost + /usage notional cost, summed across every
+    session in one project. Shared by list_projects (every project) and
+    check_total_cost (one project, resolved from "current")."""
+    sessions = finder.get_sessions(p)
+    total = 0.0
+    any_cost = False
+    usage_total = 0.0
+    any_usage = False
+    for s in sessions:
+        # Per-session cost is segment-summed across ALL its cost
+        # sidecars (delta within a continuous run, full raw after a
+        # reset), not just the latest raw value — see
+        # _enrich_with_cumulative for why.
+        cum = _cumulative_cost_for_session(s)
+        if cum is not None:
+            total += cum
+            any_cost = True
+        # Same accounting for /usage's notional cost — see
+        # _cumulative_usage_cost_for_session.
+        usage_cum = _cumulative_usage_cost_for_session(s)
+        if usage_cum is not None:
+            usage_total += usage_cum
+            any_usage = True
+    return {
+        "name": p.name,
+        "display": finder.project_display_name(p),
+        "path": str(p),
+        "session_count": len(sessions),
+        "cost": round(total, 6) if any_cost else None,
+        "usage_cost": round(usage_total, 6) if any_usage else None,
+    }
+
+
 @app.get("/projects")
 def list_projects() -> list[dict]:
-    out = []
-    for p in finder.get_projects():
-        sessions = finder.get_sessions(p)
-        total = 0.0
-        any_cost = False
-        usage_total = 0.0
-        any_usage = False
-        for s in sessions:
-            # Per-session cost is segment-summed across ALL its cost
-            # sidecars (delta within a continuous run, full raw after a
-            # reset), not just the latest raw value — see
-            # _enrich_with_cumulative for why.
-            cum = _cumulative_cost_for_session(s)
-            if cum is not None:
-                total += cum
-                any_cost = True
-            # Same accounting for /usage's notional cost — see
-            # _cumulative_usage_cost_for_session.
-            usage_cum = _cumulative_usage_cost_for_session(s)
-            if usage_cum is not None:
-                usage_total += usage_cum
-                any_usage = True
-        out.append(
-            {
-                "name": p.name,
-                "display": finder.project_display_name(p),
-                "path": str(p),
-                "session_count": len(sessions),
-                "cost": round(total, 6) if any_cost else None,
-                "usage_cost": round(usage_total, 6) if any_usage else None,
-            }
-        )
-    return out
+    return [_project_cost_rollup(p) for p in finder.get_projects()]
 
 
 def _session_usage_summary(session: dict) -> Optional[dict]:
@@ -561,7 +775,12 @@ def save_cost(session_id: str, body: PasteBody) -> dict:
     parsed = cost_mod.parse_total_cost(text)
     try:
         out = cost_mod.save_cost_to_file(
-            session, text, parsed, segment_reset=body.segment_reset
+            session,
+            text,
+            parsed,
+            segment_reset=body.segment_reset,
+            saved_via=body.saved_via,
+            recorded_process_start=body.recorded_process_start,
         )
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to save: {exc}") from exc
@@ -759,6 +978,333 @@ def read_file(path: str) -> dict:
     if not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return {"path": str(p), "content": p.read_text(encoding="utf-8", errors="ignore")}
+
+
+# ---------------------------------------------------------------------------
+# MCP server (local usage tools)
+# ---------------------------------------------------------------------------
+# Mounted in-process onto this same app so the tools below call the
+# existing route functions directly -- no HTTP hop, no duplicated logic.
+# mcp_server itself (and its lifespan wiring) is created near the top of
+# this file, before `app = FastAPI(...)`; see the comment there.
+#
+# Naming convention (deliberate, don't erode it as tools are added):
+# "cost" tools are about $ spend (check_saved_cost, check_checkpoint_cost,
+# check_total_cost, save_cost); "usage" tools are about subscription plan quota %
+# (check_subscription_usage, and the existing get_usage/save_usage
+# *routes* above). Earlier this was one tool named "check_usage" that
+# actually returned $ cost -- colliding with this repo's other, unrelated
+# "usage" concept was part of what made it confusing. Every tool function
+# is still prefixed `_mcp_` to avoid colliding with the existing route
+# functions of the same/similar name (list_projects, list_sessions,
+# get_context, get_usage, save_cost) that these tools call directly; the
+# *exposed* MCP tool name is set via `name=` on the decorator.
+
+
+def _mcp_tool_logger(name: str):
+    """Shared entry/outcome/exception logging for every MCP tool below,
+    so adding a new tool doesn't mean re-deriving this by hand. Applied
+    as the inner decorator (@mcp_server.tool(...) outermost) --
+    functools.wraps preserves the wrapped function's signature via
+    __wrapped__, which is what FastMCP's tool() inspects to build each
+    tool's JSON schema; verified via tools/list that schemas still show
+    real parameters, not *args/**kwargs."""
+
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            log.info("MCP tool %s called: %s", name, kwargs)
+            try:
+                result = fn(*args, **kwargs)
+            except Exception:
+                log.exception("MCP tool %s failed", name)
+                raise
+            log.info("MCP tool %s completed", name)
+            return result
+
+        return wrapper
+
+    return decorator
+
+
+@mcp_server.tool(name="check_saved_cost")
+@_mcp_tool_logger("check_saved_cost")
+def _mcp_check_saved_cost(project: Optional[str] = None, session_id: Optional[str] = None) -> dict:
+    """$ cost from saved /cost pastes for ONE Claude Code session -- the
+    "current cost" tool. For the sum across every session in a project
+    ("total cost"), use check_total_cost instead.
+
+    Consolidated total across every saved sidecar (segment-summed across
+    resets), the same figure the web UI shows. Reflects the last time
+    /cost was manually pasted (via this MCP server's save_cost tool or the
+    UI) -- NOT live spend. See check_checkpoint_cost for Claude Code's own
+    automatic checkpoint instead. If cost_stale is true here AND
+    check_checkpoint_cost's recorded_checkpoint is null, there is NO reliable
+    automatic source for the current total -- do not fabricate one by
+    reusing this stale figure; ask the user to run /cost and paste the
+    output, or for their observed statusline value.
+
+    project: directory name as returned by the `projects` list (e.g.
+    "-home-robert-aish-proj-aibaclaudeprompts"), narrows the "most recent
+    session" default to that project. session_id: exact session to check.
+    If both are omitted, resolves to the most recently modified session
+    across every project on this machine.
+
+    If you already resolved a session_id earlier in this conversation
+    (e.g. from an earlier check_saved_cost, check_checkpoint_cost, or
+    list_sessions call), pass it explicitly on later calls instead of
+    omitting it again -- omission re-resolves "current" from scratch by
+    file recency every time, and a *different* session being actively
+    touched in the meantime can silently change what "current" resolves
+    to. If two sessions were modified within
+    ~_AMBIGUOUS_SESSION_WINDOW_SECONDS of each other, this now raises
+    (400) instead of guessing -- see _resolve_target_session.
+    """
+    session = _resolve_target_session(project, session_id)
+    cost = get_cost(session["session_id"])
+    return {
+        "session_id": session["session_id"],
+        "session_name": session["session_name"],
+        "consolidated_cost": cost["total"],
+        "latest_capture": cost["latest"],
+        "cost_stale": cost["cost_stale"],
+    }
+
+
+@mcp_server.tool(name="check_checkpoint_cost")
+@_mcp_tool_logger("check_checkpoint_cost")
+def _mcp_check_checkpoint_cost(project: Optional[str] = None, session_id: Optional[str] = None) -> dict:
+    """Claude Code's own automatic $ cost for ONE session -- the
+    "current cost" tool, and the BEST answer to "what's my current cost"
+    when live_cost is present. For the sum across every session in a
+    project ("total cost"), use check_total_cost instead.
+
+    Two independent automatic sources, most-live-first:
+
+    - live_cost / live_cost_updated_at: the cost this machine's statusline
+      hook script last saw, read from ~/.claude/statusline-cost/<session_id>.json
+      -- see STATUSLINE_NOTES.md and _statusline_live_cost_for_session.
+      Claude Code re-renders the statusline (and thus updates this) after
+      EVERY assistant message, so this is as close to Claude Code's true
+      live in-process counter as anything can get from disk. null means
+      the statusline hasn't fired for this session yet, or this machine's
+      statusline-command.sh doesn't write this file (a fresh setup that
+      hasn't had the STATUSLINE_NOTES.md write-out added, or no statusLine
+      configured at all).
+    - recorded_checkpoint: the last checkpoint Claude Code itself wrote to
+      ~/.claude.json (the same source scripts/my_usage.py falls back to)
+      -- automatic, no paste needed, but only written on session end/
+      backgrounding, so it commonly LAGS live_cost for a still-running
+      session. null is a SAFE, correct answer here (no matching checkpoint
+      for this exact session_id yet, possibly because a different
+      concurrent Claude Code process in the same project checkpointed more
+      recently).
+
+    Prefer live_cost when present; fall back to recorded_checkpoint; never
+    substitute check_saved_cost's stale total for either when both are
+    null -- see check_saved_cost for the sidecar-paste-based figure
+    instead.
+
+    project/session_id resolve the target the same way check_saved_cost
+    does -- defaults to the most recently modified session if both are
+    omitted.
+    """
+    session = _resolve_target_session(project, session_id)
+    live = _statusline_live_cost_for_session(session["session_id"])
+    return {
+        "session_id": session["session_id"],
+        "session_name": session["session_name"],
+        "live_cost": live["cost_usd"] if live else None,
+        "live_cost_updated_at": live["updated_at"] if live else None,
+        "recorded_checkpoint": _claude_json_last_cost_for_session(session["session_id"]),
+    }
+
+
+@mcp_server.tool(name="check_total_cost")
+@_mcp_tool_logger("check_total_cost")
+def _mcp_check_total_cost(project: Optional[str] = None, session_id: Optional[str] = None) -> dict:
+    """Total $ cost across EVERY session in one project -- the "total
+    cost" tool, as opposed to check_saved_cost/check_checkpoint_cost's
+    single "current cost" session. Same segment-summed accounting as
+    those tools (see _enrich_with_cumulative), just added up across every
+    session in the project instead of reported for one. Equivalent to
+    looking up one entry in list_projects's output, but resolved for you
+    instead of requiring every project to be listed and filtered.
+
+    Project resolution, in order: project (exact directory name, as
+    returned by the `projects` list) if given; else the project owning
+    session_id if given; else the project of the most recently modified
+    session on this machine (same "current" resolution
+    _resolve_target_session uses for the other cost tools, including its
+    ambiguous-recency guard -- raises 400 instead of guessing if two
+    sessions were modified within ~_AMBIGUOUS_SESSION_WINDOW_SECONDS of
+    each other) -- so calling this with no arguments answers "what's my
+    total cost in the project I'm currently working in."
+    """
+    if project:
+        target_project = _project_by_name(project)
+    elif session_id:
+        target_project = Path(_session_by_id(session_id)["file"]).parent
+    else:
+        session = _resolve_target_session(None, None)
+        target_project = Path(session["file"]).parent
+    return _project_cost_rollup(target_project)
+
+
+@mcp_server.tool(name="save_cost")
+@_mcp_tool_logger("save_cost")
+def _mcp_save_cost(
+    cost_text: str,
+    project: Optional[str] = None,
+    session_id: Optional[str] = None,
+    segment_reset: bool = False,
+    allow_duplicate_total: bool = False,
+) -> dict:
+    """Save a pasted Claude Code /cost output as a sidecar for a session.
+
+    cost_text is the raw text pasted from running /cost in a live Claude
+    Code session -- cost is never computed from token counts here, only
+    from this paste. NEVER call this with a fabricated or carried-over
+    cost_text (e.g. reusing an old saved total because no fresh reading is
+    available) -- only the raw output of an /cost command just run, or a
+    value the user has explicitly confirmed as their current total. If
+    neither check_saved_cost nor check_checkpoint_cost has a trustworthy figure,
+    say so and ask the user for one; do not guess.
+
+    segment_reset marks this capture as a fresh session segment when a
+    resume hid a reset behind an ascending cost (see save_cost /
+    _enrich_with_cumulative for why that matters); if left False, this
+    tool still auto-forces it when the current ~/.claude.json checkpoint
+    proves a different Claude Code process has written the checkpoint
+    since the last MCP save (see _mcp_detect_process_restart) -- a
+    strictly additive safety net, it never *clears* a caller-supplied
+    True.
+
+    Raises if the parsed total exactly matches the latest existing
+    capture's total and segment_reset wasn't set (see
+    _mcp_detect_duplicate_total) -- a strong signal of exactly the
+    fabricated-reuse mistake this docstring warns against. Pass
+    allow_duplicate_total=true only if spend genuinely hasn't changed.
+
+    project/session_id resolve the target the same way check_saved_cost
+    does -- defaults to the most recently modified session if both are
+    omitted. This is the one tool here that writes a permanent file, so
+    getting the session right matters most here: if you already have a
+    session_id from earlier in this conversation, pass it explicitly
+    rather than omitting it -- a misattributed save creates a permanent
+    sidecar under the wrong session's name/id, which isn't a wrong answer
+    you can just re-ask, it's a wrong file on disk (see CLAUDE.md's
+    "ambiguous-recency guard" entry for the incident this protects
+    against). If multiple sessions were modified within
+    ~_AMBIGUOUS_SESSION_WINDOW_SECONDS of each other, this now raises
+    (400) instead of guessing.
+    """
+    session = _resolve_target_session(project, session_id)
+    checkpoint = _claude_json_last_cost_for_session(session["session_id"])
+    if not segment_reset and _mcp_detect_process_restart(session, checkpoint):
+        log.info(
+            "save_cost: detected a Claude Code process restart since the last "
+            "MCP save for session %s, forcing segment_reset",
+            session["session_id"],
+        )
+        segment_reset = True
+
+    parsed_str = cost_mod.parse_total_cost(cost_text)
+    parsed_total = float(parsed_str.replace(",", "")) if parsed_str else None
+    if (
+        not segment_reset
+        and not allow_duplicate_total
+        and _mcp_detect_duplicate_total(session, parsed_total)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Refusing to save: ${parsed_total:.2f} exactly matches the "
+                "latest existing capture's total -- this looks like a stale/"
+                "carried-over figure, not a fresh /cost reading. Only call "
+                "save_cost with the raw output of an /cost command just run, "
+                "or a value the user has explicitly confirmed as current. "
+                "Pass allow_duplicate_total=true if spend genuinely hasn't "
+                "changed."
+            ),
+        )
+
+    return save_cost(
+        session["session_id"],
+        PasteBody(
+            text=cost_text,
+            segment_reset=segment_reset,
+            saved_via="mcp",
+            recorded_process_start=checkpoint.get("last_start_time") if checkpoint else None,
+        ),
+    )
+
+
+@mcp_server.tool(name="list_projects")
+@_mcp_tool_logger("list_projects")
+def _mcp_list_projects() -> list[dict]:
+    """All Claude Code projects on this machine, with session_count and
+    cumulative $ cost -- same payload as GET /projects. Use the returned
+    "name" as the project argument to the other tools. For just the one
+    project "current" resolves to, check_total_cost returns the same
+    per-project figure without needing to list and filter every project."""
+    return list_projects()
+
+
+@mcp_server.tool(name="list_sessions")
+@_mcp_tool_logger("list_sessions")
+def _mcp_list_sessions(project: Optional[str] = None) -> list[dict]:
+    """Sessions for one project, or a cross-project listing.
+
+    project given: full detail (cost, staleness, usage) for that project
+    -- same as GET /projects/{name}/sessions. project omitted: a
+    lightweight cross-project listing (session_id/name/project/mtime
+    only) of the 50 most recently modified sessions on this machine, for
+    discovering a session_id without already knowing which project it's
+    in.
+    """
+    if project:
+        return list_sessions(project)
+    projects = finder.get_projects()
+    out = []
+    for p in projects:
+        for s in finder.get_sessions(p):
+            out.append(
+                {
+                    "project": p.name,
+                    "session_id": s["session_id"],
+                    "session_name": s["session_name"],
+                    "mtime": Path(s["file"]).stat().st_mtime,
+                }
+            )
+    out.sort(key=lambda s: s["mtime"], reverse=True)
+    if len(out) > 50:
+        log.info("list_sessions: truncating %d sessions to 50", len(out))
+    return out[:50]
+
+
+@mcp_server.tool(name="check_context")
+@_mcp_tool_logger("check_context")
+def _mcp_check_context(project: Optional[str] = None, session_id: Optional[str] = None) -> dict:
+    """Context-window token usage % for a session, from saved /context
+    pastes -- same payload as GET /sessions/{id}/context. project/
+    session_id resolve the target the same way check_saved_cost does."""
+    session = _resolve_target_session(project, session_id)
+    return get_context(session["session_id"])
+
+
+@mcp_server.tool(name="check_subscription_usage")
+@_mcp_tool_logger("check_subscription_usage")
+def _mcp_check_subscription_usage(project: Optional[str] = None, session_id: Optional[str] = None) -> dict:
+    """Subscription plan quota % (session/week) from saved /usage pastes
+    -- the actual "usage" concept in this repo, distinct from $ cost. Same
+    payload as GET /sessions/{id}/usage. project/session_id resolve the
+    target the same way check_saved_cost does."""
+    session = _resolve_target_session(project, session_id)
+    return get_usage(session["session_id"])
+
+
+app.mount("/mcp", mcp_server.streamable_http_app())
 
 
 # ---------------------------------------------------------------------------

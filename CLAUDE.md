@@ -126,6 +126,140 @@ branch in the render block.
 **`/files/read` is sandboxed.** Resolves the requested path and rejects
 anything outside `~/.claude/projects/` with 400. Don't widen this.
 
+**The MCP server is mounted in-process onto the same FastAPI app** —
+not a separate service/container/port. `mcp_server = FastMCP(...)` is
+created near the top of `backend/app.py`, before `app = FastAPI(...)`,
+because the app's `lifespan` has to start `mcp_server.session_manager.run()`
+itself — Starlette doesn't auto-run a mounted sub-app's own lifespan. Every
+tool function is named `_mcp_<name>` (e.g. `_mcp_check_saved_cost`) to
+avoid colliding with the existing route functions of the same/similar
+name (`list_projects`, `list_sessions`, `get_context`, `get_usage`,
+`save_cost`) that these tools call directly as plain Python functions —
+FastAPI's route decorators return the undecorated function, so this works
+with zero duplicated logic and no HTTP hop. The *exposed* MCP tool name is
+set via `name=` on the decorator, independent of the Python function name.
+
+**MCP tool naming: "cost" is $ spend, "usage" is subscription quota — kept
+strictly separate.** `check_saved_cost`, `check_checkpoint_cost`,
+`check_total_cost`, and `save_cost` are $ tools; `check_subscription_usage`
+is the actual "usage" concept
+(session/week quota %, from `/usage` pastes — see `get_usage` above).
+Earlier this was one tool literally named `check_usage` that returned $
+cost, colliding with this repo's *other*, unrelated "usage" concept — that
+naming collision was part of what made its output confusing (on top of it
+conflating two different cost sources, see next entry). Don't reintroduce
+"usage" into a $-cost tool name. Every tool in `backend/app.py`'s MCP
+section is wrapped with the shared `_mcp_tool_logger` decorator (entry +
+completion + exception `log.info`/`log.exception` calls) — add new tools
+through that decorator rather than hand-rolling logging per tool.
+
+**The MCP endpoint is `/mcp/mcp`, not `/mcp`.** `app.mount("/mcp",
+mcp_server.streamable_http_app())` combined with the SDK's own default
+internal route (also `/mcp`) doubles up. This is deliberate, not an
+oversight: Starlette compiles `Mount("/mcp")` as `/mcp/{path:path}`, which
+requires a literal `/` after the prefix — a bare `/mcp` request
+307-redirects to `/mcp/` before it can match anything. `httpx` (what the
+`mcp` SDK's client uses) doesn't follow redirects by default, so relying
+on that redirect would silently break real MCP clients. Mounting the
+sub-app at `/` instead (to get a bare `/mcp`) isn't safe either — the
+frontend static files are *also* mounted at `/` further down as a
+Docker/production catch-all, and Starlette dispatches to the first
+full-match route it finds, so an MCP mount at `/` would swallow every
+frontend request before StaticFiles ever saw it. `/mcp/mcp` matches
+directly with no redirect involved, at the cost of a slightly odd-looking
+URL — see `README.md`'s `claude mcp add` snippet for the exact address to
+give clients.
+
+**MCP "current session" is resolved by recency, not by decoding cwd —
+but recency alone isn't trusted when it's ambiguous.** Claude Code
+encodes a project's absolute path into its `~/.claude/projects/`
+directory name, but nothing in this repo documents or reverses that
+encoding (`project_display_name` just returns the raw dirname). Rather
+than guess at it, `_resolve_target_session` in `backend/app.py` defaults
+an omitted `session_id` to the most recently modified `.jsonl`
+(optionally narrowed to one `project` dirname) — the session actually
+being appended to right now is, in practice, "the current one," without
+needing the caller's cwd at all. This silently picked the *wrong* session
+once: two Claude Code sessions were open concurrently in the same project
+directory, both actively appended to within about a second of each other,
+and `save_cost` (the one mutating tool here) wrote a sidecar permanently
+attributed to the wrong session's id/name. `_resolve_target_session` now
+refuses to guess when the top two candidates' mtimes are within
+`_AMBIGUOUS_SESSION_WINDOW_SECONDS` (default 30s, overridable via
+`AIBACLAUDEPROMPTS_AMBIGUOUS_SESSION_WINDOW_SECONDS`) of each other,
+raising `HTTPException(400)` naming both candidates and asking the caller
+for an explicit `session_id`/`project` instead. The guard lives in
+`_resolve_target_session` itself, not just in `save_cost`, so it protects
+every tool that resolves "current" by omission — a misattributed *read*
+can itself feed a later wrong decision, not only a misattributed write.
+It only changes behavior when there's genuine concurrent activity; the
+common single-active-session case (and "check my current cost" with no
+IDs) is unaffected. The cost tools' docstrings additionally nudge the
+calling LLM to reuse a `session_id` it already resolved earlier in the
+same conversation rather than re-resolving by omission every call — the
+guard is a backstop for when that behavioral nudge isn't followed, or
+can't be (e.g. a session's very first call in a conversation, with no
+prior `session_id` to reuse).
+
+**`check_checkpoint_cost`'s `recorded_checkpoint` cross-references by
+`lastSessionId`, not by path.** Claude Code itself checkpoints `lastCost`
+per project into
+`~/.claude.json` on session end/backgrounding (confirmed by diffing
+`~/.claude/backups/.claude.json.backup.*` snapshots across a live
+session — it does **not** update continuously while a session is still
+running, so it commonly lags the true live total). Mapping a resolved
+session id back to *which* project entry in `~/.claude.json` covers it
+would require the same undocumented dirname encoding as above; matching
+on each project entry's `lastSessionId` field instead sidesteps that
+entirely and degrades gracefully (`None`) both when no checkpoint has
+landed yet for that exact session and when `~/.claude.json` isn't mounted
+into the container at all (it's a separate, optional bind mount from
+`~/.claude/projects` — see `README.md`).
+
+**`check_checkpoint_cost` also reads a `live_cost` from the statusline
+hook, resolved via `_statusline_live_cost_for_session`.** Claude Code's
+true live in-process cost counter is otherwise unrecoverable from disk (it
+only pushes to the statusline hook script transiently, and only
+checkpoints to `~/.claude.json` at session end/backgrounding — see the
+`recorded_checkpoint` entry above). `scripts/statusline-command.sh`
+(macOS/Linux) and `scripts/statusline-command.ps1` (Windows) — shipped in
+this repo and installed by the user into `~/.claude/statusline-command.sh`
+/ `.ps1`, documented end-to-end in `MCP.md` and field-by-field in
+`STATUSLINE_NOTES.md` — write `~/.claude/statusline-cost/
+<session_id>.json` as a side effect every time Claude Code re-renders the
+status line (i.e. after every assistant message) — the only place that
+live number ever lands on disk. `live_cost`/`live_cost_updated_at` read
+that file back and are the freshest of `check_checkpoint_cost`'s two
+fields; prefer them over `recorded_checkpoint` when both are present. Both
+degrade gracefully to `None` (no statusline script installed yet, or a
+session the statusline hasn't rendered for yet).
+
+**`check_total_cost` sums `check_saved_cost`'s per-session accounting
+across a whole project — the "total cost" tool, as opposed to
+`check_saved_cost`/`check_checkpoint_cost`/`live_cost`'s single-session
+"current cost."** It resolves a project (explicit `project`, else
+`session_id`'s project, else the most-recently-modified session's project
+— same "current" semantics as every other cost tool) and calls
+`_project_cost_rollup` (the same per-project segment-summed loop
+`list_projects` uses) for just that one project, so it doesn't need every
+project listed and filtered client-side.
+
+**`save_cost` refuses to save a total identical to the last capture.**
+`_mcp_detect_duplicate_total` in `backend/app.py` blocks (`HTTPException`
+400) a save whose parsed total exactly matches the latest existing
+sidecar's total, unless `segment_reset` (explicit or auto-detected via
+`_mcp_detect_process_restart`) or `allow_duplicate_total=True` is set.
+This exists because an agent once "saved current cost" by carrying
+forward a stale saved total when neither `check_saved_cost` (stale) nor
+`check_checkpoint_cost` (`null`) had a trustworthy figure — producing
+confidently-wrong data instead of admitting there was nothing reliable to
+report. Real cumulative spend essentially never lands on the identical
+cent twice, so an exact match is a strong, cheap signal of exactly that
+mistake. The fix is mostly behavioral (the docstrings on all three cost
+tools now say explicitly: never fabricate a figure from a stale capture,
+ask the user for a fresh `/cost` paste or their observed value instead)
+— this guard is the mechanical backstop for when that's not enough.
+
 ## Supported platforms
 
 Linux, macOS, and Windows — both natively (Python 3.12 + Node 20) and
@@ -135,6 +269,32 @@ filesystem access goes through `pathlib.Path` and `Path.home()`, so
 (filename and `Saved at:` header) are written in UTC so they're
 unambiguous when a session is saved on one OS/TZ and read on another
 (e.g. host writes, container reads).
+
+**The MCP server's cross-platform story is the two `scripts/
+statusline-command.{sh,ps1}` files, not the backend.** The backend itself
+needs no OS-specific code for MCP (it just reads whatever
+`~/.claude/statusline-cost/<session_id>.json` and `~/.claude.json` happen
+to contain). The one genuinely OS-specific piece is *producing*
+`live_cost`: Claude Code's `statusLine.command` is a plain shell command,
+so getting the live-cost side effect (see the `check_checkpoint_cost`
+entry above) onto disk requires a script in whatever shell that OS's
+users actually have — bash+jq+awk on macOS/Linux, PowerShell 7 on
+Windows. Both scripts are kept behaviorally identical (same stdout
+format, same JSON side effect) — if you change one, change the other the
+same way, and update both code fences under `STATUSLINE_NOTES.md`'s
+"Script body" section point at the files rather than embedding a copy, so
+there's exactly one place the actual script content lives.
+
+**MCP is documented as local-run-only (README's "run locally", not
+Docker), by product decision, not hard technical necessity.** Every tool
+needs `~/.claude/projects` (always bind-mounted in the Docker examples
+too), and most would work fine against the Dockerized backend as-is —
+only `live_cost` is actually blocked in Docker, because
+`~/.claude/statusline-cost/` isn't part of the documented bind mounts
+there (and mixing a host-written, container-read mount for a directory a
+host-side script writes to concurrently isn't tested). Don't state in
+docs that Docker MCP is technically broken across the board — it isn't;
+it's just not the documented/supported path yet.
 
 ## Run / build / typecheck
 
