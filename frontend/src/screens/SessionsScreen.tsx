@@ -105,6 +105,8 @@ export function SessionsScreen({ project, onPick }: Props) {
     <View style={styles.wrap}>
       <Card
         title={`Sessions · ${project.name}`}
+        style={styles.card}
+        bodyStyle={styles.cardBody}
         subtitle={
           summary
             ? `${summary.count} session(s)` +
@@ -162,6 +164,7 @@ export function SessionsScreen({ project, onPick }: Props) {
         {sessions && (
           <FlatList
             data={filtered}
+            style={styles.list}
             keyExtractor={(s) => s.session_id}
             ItemSeparatorComponent={() => <View style={styles.sep} />}
             renderItem={({ item }) => (
@@ -293,6 +296,9 @@ export function SessionsScreen({ project, onPick }: Props) {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, padding: theme.spacing.xl },
+  card: { flex: 1 },
+  cardBody: { flex: 1 },
+  list: { flex: 1 },
   center: { padding: theme.spacing.xl, alignItems: 'center' },
   error: { color: theme.colors.danger, fontFamily: theme.font.mono },
   headerRight: {
