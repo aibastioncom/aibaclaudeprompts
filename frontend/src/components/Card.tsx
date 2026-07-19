@@ -8,9 +8,13 @@ type Props = {
   right?: React.ReactNode;
   children: React.ReactNode;
   style?: ViewStyle;
+  // Only opt a Card into a bounded, flexed body when the caller has a
+  // fixed-height ancestor (e.g. a FlatList that needs to scroll on its
+  // own) — flex:1 on an unbounded ancestor collapses the body to 0 height.
+  bodyStyle?: ViewStyle;
 };
 
-export function Card({ title, subtitle, right, children, style }: Props) {
+export function Card({ title, subtitle, right, children, style, bodyStyle }: Props) {
   return (
     <View style={[styles.card, style]}>
       {(title || right) && (
@@ -22,7 +26,7 @@ export function Card({ title, subtitle, right, children, style }: Props) {
           {right}
         </View>
       )}
-      <View>{children}</View>
+      <View style={bodyStyle}>{children}</View>
     </View>
   );
 }
