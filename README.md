@@ -110,11 +110,17 @@ macOS/Linux/Windows, all 8 tools, troubleshooting: see
 ## Custom commands (`aibastion:*`)
 
 This repo ships a small Claude Code **plugin**, named `aibastion`, that
-wraps every MCP tool above as a slash command — `/aibastion:check_saved_cost`,
-`/aibastion:check_checkpoint_cost`, `/aibastion:check_total_cost`,
-`/aibastion:save_cost`, `/aibastion:list_projects`, `/aibastion:list_sessions`,
-`/aibastion:check_context`, `/aibastion:check_subscription_usage`. The
-`aibastion:` prefix is guaranteed by Claude Code's plugin namespacing —
+wraps every MCP tool above as a slash command, grouped by what they do:
+
+- **Cost ($):** `/aibastion:check_saved_cost`, `/aibastion:check_checkpoint_cost`,
+  `/aibastion:check_total_cost`, `/aibastion:save_cost` (paste a `/cost`
+  output, or run it with no argument to auto-save from the live/checkpoint
+  signal instead)
+- **Context:** `/aibastion:check_context`
+- **Subscription usage:** `/aibastion:check_subscription_usage`
+- **Listing:** `/aibastion:list_projects`, `/aibastion:list_sessions`
+
+The `aibastion:` prefix is guaranteed by Claude Code's plugin namespacing —
 plain files dropped into `~/.claude/commands/` don't get one, which is why
 this is a plugin rather than a folder of loose command files.
 
@@ -164,7 +170,7 @@ works without it. See [`MCP.md`](MCP.md) for why MCP itself is
 documented as a **local-run-only** feature for now, not a Docker one.
 
 Image page: <https://hub.docker.com/r/aibastion/aibaclaudeprompts>.
-Pin to a specific release with `:0.10.0` instead of `:latest`. Then open
+Pin to a specific release with `:0.11.0` instead of `:latest`. Then open
 <http://localhost:8765>.
 
 The same bind-mount, OS-specific quoting, stop, and Linux file-ownership

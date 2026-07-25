@@ -186,23 +186,44 @@ guessing which one is "current."
 Every tool above also exists as a `/aibastion:<name>` slash command, 1:1
 by name — you don't have to phrase a request in plain language for
 Claude Code to find the right tool, and the command's `argument-hint`
-shows you what it takes. This is a real **Claude Code plugin**, not a
+shows you what it takes. One exception: `save_cost`'s command also
+calls `check_checkpoint_cost` internally when you run it with no
+argument, to auto-source a baseline from the live/checkpoint signal
+instead of asking you for a `/cost` paste (see its row below). This is
+a real **Claude Code plugin**, not a
 folder of loose command files: plain files in `~/.claude/commands/` are
 never namespaced (a file named `check_saved_cost.md` there is just
 `/check_saved_cost`, with no way to force a prefix), so getting a
 guaranteed `aibastion:` prefix on every command requires shipping it as
 a plugin, where the plugin's own `name` field *is* the namespace.
 
+**Cost ($):**
+
 | Command                             | Same as tool                |
 | ------------------------------------ | ---------------------------- |
 | `/aibastion:check_saved_cost`        | `check_saved_cost`            |
 | `/aibastion:check_checkpoint_cost`   | `check_checkpoint_cost`       |
 | `/aibastion:check_total_cost`        | `check_total_cost`            |
-| `/aibastion:save_cost`               | `save_cost`                   |
+| `/aibastion:save_cost`               | `save_cost` (paste, or no argument to auto-save via `check_checkpoint_cost`) |
+
+**Context:**
+
+| Command                             | Same as tool                |
+| ------------------------------------ | ---------------------------- |
+| `/aibastion:check_context`           | `check_context`                |
+
+**Subscription usage:**
+
+| Command                             | Same as tool                |
+| ------------------------------------ | ---------------------------- |
+| `/aibastion:check_subscription_usage`| `check_subscription_usage`     |
+
+**Listing:**
+
+| Command                             | Same as tool                |
+| ------------------------------------ | ---------------------------- |
 | `/aibastion:list_projects`           | `list_projects`               |
 | `/aibastion:list_sessions`           | `list_sessions`               |
-| `/aibastion:check_context`           | `check_context`                |
-| `/aibastion:check_subscription_usage`| `check_subscription_usage`     |
 
 The plugin's files live in [`aibastion-plugin/`](aibastion-plugin/):
 `.claude-plugin/plugin.json` (the manifest — `name: "aibastion"` is what
