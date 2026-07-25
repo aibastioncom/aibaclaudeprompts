@@ -260,6 +260,34 @@ tools now say explicitly: never fabricate a figure from a stale capture,
 ask the user for a fresh `/cost` paste or their observed value instead)
 — this guard is the mechanical backstop for when that's not enough.
 
+**`aibastion-plugin/` exists because plain `~/.claude/commands/*.md`
+files are never namespaced.** The command name for a loose file is just
+its filename (`check_saved_cost.md` → `/check_saved_cost`, no matter
+what directory it's in) — there is no way to force a colon prefix that
+way. A guaranteed `aibastion:` prefix on every command requires shipping
+a real Claude Code **plugin**, since a plugin's own `name` field (here
+`"aibastion"` in `aibastion-plugin/.claude-plugin/plugin.json`) *is* the
+namespace for its `commands/*.md` files. The plugin is a subdirectory,
+not the repo root, specifically so installing it (which copies the
+plugin directory into Claude Code's plugin cache) doesn't drag the
+entire app — `backend/`, `frontend/`, etc. — along with it.
+`aibastion-plugin/.mcp.json` bundles the same MCP server registration
+`README.md`/`MCP.md` also document adding by hand
+(`claude mcp add ... aibaclaudeprompts http://localhost:8765/mcp/mcp`),
+so installing the plugin is a superset of the manual step, not an
+alternative to it — see MCP.md's "Custom commands" section for the
+migration note about ending up with the server registered twice. The
+repo-root `.claude-plugin/marketplace.json` is what lets the plugin be
+installed via `claude plugin marketplace add <this-repo-url>` +
+`claude plugin install aibastion@aibaclaudeprompts` for users who don't
+have this repo cloned (e.g. Docker-only users); its `source` field points
+at `./aibastion-plugin`, not `./`, for the same "don't cache-copy the
+whole app" reason. Each command file's `allowed-tools` frontmatter uses
+the scoped MCP tool name format `mcp__plugin_aibastion_aibaclaudeprompts__<tool>`
+(plugin name + the `.mcp.json` server key `aibaclaudeprompts`, per
+Claude Code's plugin-MCP-tool-naming convention) to pre-approve its one
+matching tool without widening `allowed-tools` to every tool.
+
 ## Supported platforms
 
 Linux, macOS, and Windows — both natively (Python 3.12 + Node 20) and

@@ -30,9 +30,11 @@ Jump to: [1 — Docker Hub](#1--run-with-docker-from-docker-hub) ·
 
 ```
 aibaclaudeprompts/
-  utils/          the four claude_*.py scripts (imported by the backend)
-  backend/        FastAPI app (uvicorn)              — port 8765
-  frontend/       Expo + React Native Web            — port 8081 (dev only)
+  utils/              the four claude_*.py scripts (imported by the backend)
+  backend/            FastAPI app (uvicorn)              — port 8765
+  frontend/           Expo + React Native Web            — port 8081 (dev only)
+  aibastion-plugin/   Claude Code plugin: /aibastion:* slash commands + MCP registration
+  .claude-plugin/     marketplace.json listing the aibastion-plugin above
 ```
 
 The app you actually use is served on **8765**: the Docker image (and any
@@ -86,18 +88,64 @@ pattern.
 Claude Code itself (or any MCP client) can check your session cost,
 context, or subscription usage, or save a `/cost` paste, in plain
 language — no web UI needed. It's **local-only for now**: run the
-backend on the same machine as Claude Code (below), then:
+backend on the same machine as Claude Code (below), then either:
 
-```sh
-claude mcp add --transport http --scope user aibaclaudeprompts http://localhost:8765/mcp/mcp
-```
+- install the **`aibastion` plugin** shipped in this repo (registers the
+  MCP server *and* gives you `/aibastion:*` slash commands in one step —
+  see [Custom commands](#custom-commands-aibastion) below), or
+- register just the MCP server by hand:
+
+  ```sh
+  claude mcp add --transport http --scope user aibaclaudeprompts http://localhost:8765/mcp/mcp
+  ```
 
 Then just ask, e.g. *"what's my current session cost?"* or *"save my
-/cost for this session."*
+/cost for this session,"* or run one of the `/aibastion:*` commands
+directly.
 
 **Full guide — local-only rationale, live-cost statusline setup for
 macOS/Linux/Windows, all 8 tools, troubleshooting: see
 [`MCP.md`](MCP.md).**
+
+## Custom commands (`aibastion:*`)
+
+This repo ships a small Claude Code **plugin**, named `aibastion`, that
+wraps every MCP tool above as a slash command — `/aibastion:check_saved_cost`,
+`/aibastion:check_checkpoint_cost`, `/aibastion:check_total_cost`,
+`/aibastion:save_cost`, `/aibastion:list_projects`, `/aibastion:list_sessions`,
+`/aibastion:check_context`, `/aibastion:check_subscription_usage`. The
+`aibastion:` prefix is guaranteed by Claude Code's plugin namespacing —
+plain files dropped into `~/.claude/commands/` don't get one, which is why
+this is a plugin rather than a folder of loose command files.
+
+The plugin lives in [`aibastion-plugin/`](aibastion-plugin/) and bundles
+its own `.mcp.json`, so installing it also registers the MCP server — you
+don't need the manual `claude mcp add` step above if you install the
+plugin.
+
+**Install (you already have this repo cloned):**
+
+```sh
+cp -r aibaclaudeprompts/aibastion-plugin ~/.claude/skills/aibastion
+```
+
+Restart Claude Code (or run `/reload-plugins`) and the `/aibastion:*`
+commands are available in every project. Re-run the `cp` after pulling
+updates to this repo — it's a copy, not a symlink, so changes here don't
+propagate automatically (same convention as the statusline scripts in
+step 3 of [`MCP.md`](MCP.md)).
+
+**Install (no local clone — e.g. you only run the Docker image):**
+
+```sh
+claude plugin marketplace add https://gitlab.com/aibastion/aibaclaudeprompts.git
+claude plugin install aibastion@aibaclaudeprompts
+```
+
+If you already ran the manual `claude mcp add` command above, you can
+drop it once the plugin is installed — `claude mcp remove aibaclaudeprompts --scope user`
+— since the plugin's `.mcp.json` now registers the same server; otherwise
+you'll have it connected twice.
 
 ## 1 — Run with Docker (from Docker Hub)
 

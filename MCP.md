@@ -181,6 +181,77 @@ sessions were modified within the last ~30s of each other, in which case
 the call raises asking for an explicit `session_id`/`project` rather than
 guessing which one is "current."
 
+## Custom commands (the `aibastion` plugin)
+
+Every tool above also exists as a `/aibastion:<name>` slash command, 1:1
+by name — you don't have to phrase a request in plain language for
+Claude Code to find the right tool, and the command's `argument-hint`
+shows you what it takes. This is a real **Claude Code plugin**, not a
+folder of loose command files: plain files in `~/.claude/commands/` are
+never namespaced (a file named `check_saved_cost.md` there is just
+`/check_saved_cost`, with no way to force a prefix), so getting a
+guaranteed `aibastion:` prefix on every command requires shipping it as
+a plugin, where the plugin's own `name` field *is* the namespace.
+
+| Command                             | Same as tool                |
+| ------------------------------------ | ---------------------------- |
+| `/aibastion:check_saved_cost`        | `check_saved_cost`            |
+| `/aibastion:check_checkpoint_cost`   | `check_checkpoint_cost`       |
+| `/aibastion:check_total_cost`        | `check_total_cost`            |
+| `/aibastion:save_cost`               | `save_cost`                   |
+| `/aibastion:list_projects`           | `list_projects`               |
+| `/aibastion:list_sessions`           | `list_sessions`               |
+| `/aibastion:check_context`           | `check_context`                |
+| `/aibastion:check_subscription_usage`| `check_subscription_usage`     |
+
+The plugin's files live in [`aibastion-plugin/`](aibastion-plugin/):
+`.claude-plugin/plugin.json` (the manifest — `name: "aibastion"` is what
+makes the namespace `aibastion:`), `commands/*.md` (one file per row
+above), and its own `.mcp.json` registering the `aibaclaudeprompts`
+server at `http://localhost:8765/mcp/mcp`. Installing the plugin
+therefore also registers the MCP server — step 2 above becomes optional
+once you've installed it.
+
+**Install, if you already have this repo cloned locally** (true for
+everyone using [option 3](README.md#3--run-locally-from-source), since
+MCP itself only works against a locally-run backend anyway):
+
+```sh
+cp -r aibaclaudeprompts/aibastion-plugin ~/.claude/skills/aibastion
+```
+
+This loads on the next Claude Code session (or run `/reload-plugins`
+now) as a personal-scope plugin named `aibastion@skills-dir` — no
+marketplace, no install step, no per-project trust prompt for its
+bundled MCP server (that trust gate only applies to project-scoped
+plugins). It's a plain directory copy, not a symlink, so if you pull
+changes to the commands in this repo later, re-run the `cp` (`claude
+plugin list` shows it as loaded; `claude plugin details
+aibastion@skills-dir` shows its component inventory).
+
+**Install without a local clone** (e.g. you only run the Docker image
+and never checked this repo out):
+
+```sh
+claude plugin marketplace add https://gitlab.com/aibastion/aibaclaudeprompts.git
+claude plugin install aibastion@aibaclaudeprompts
+```
+
+This clones the repo into Claude Code's own plugin cache to read
+[`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) at
+the repo root, which points at the `aibastion-plugin/` subdirectory —
+only that subdirectory (not the whole app) gets copied into the actual
+plugin install location.
+
+**If you already ran the manual `claude mcp add` command from step 2**
+before installing the plugin, you now have the `aibaclaudeprompts`
+server registered twice (once by hand, once by the plugin) — harmless,
+but redundant. Drop the manual one:
+
+```sh
+claude mcp remove aibaclaudeprompts --scope user
+```
+
 ## Troubleshooting
 
 - **A tool call errors with "ambiguous session".** Two Claude Code
@@ -199,3 +270,9 @@ guessing which one is "current."
   actually running (`curl http://localhost:8765/health`) and that
   `claude mcp list` shows `aibaclaudeprompts` pointing at
   `http://localhost:8765/mcp/mcp` (note: `/mcp/mcp`, not `/mcp`).
+- **`/aibastion:*` commands don't show up.** Confirm `claude plugin list`
+  shows `aibastion@skills-dir` (or `aibastion@aibaclaudeprompts` if you
+  installed via the marketplace) with `Status: ✔ loaded`, then run
+  `/reload-plugins` or start a new session — plugin components (other
+  than a skill's own `SKILL.md`/command body) only pick up changes on
+  reload, not live.

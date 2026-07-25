@@ -1,0 +1,11 @@
+{
+  "name": "aibastion",
+  "displayName": "aibaclaudeprompts",
+  "description": "Slash commands (/aibastion:*) for the aibaclaudeprompts MCP server -- check Claude Code session cost, context usage, and subscription quota, or save a /cost paste, without leaving the terminal. Requires the aibaclaudeprompts backend running locally on http://localhost:8765 -- see MCP.md.",
+  "homepage": "https://gitlab.com/aibastion/aibaclaudeprompts",
+  "repository": "https://gitlab.com/aibastion/aibaclaudeprompts",
+  "keywords": ["mcp", "cost", "claude-code", "usage", "context"],
+  "author": {
+    "name": "aibastion"
+  }
+}
