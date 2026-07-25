@@ -61,7 +61,7 @@ def _repair_mojibake(text: str) -> str:
     return ftfy.fix_text(text)
 
 
-APP_VERSION = os.environ.get("VERSION", "0.10.0")
+APP_VERSION = os.environ.get("VERSION", "0.11.0")
 
 # App-level config (single global setting today: which usage-tracking mode
 # the UI foregrounds). Persisted next to the Claude data dir so it survives

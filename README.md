@@ -170,7 +170,7 @@ works without it. See [`MCP.md`](MCP.md) for why MCP itself is
 documented as a **local-run-only** feature for now, not a Docker one.
 
 Image page: <https://hub.docker.com/r/aibastion/aibaclaudeprompts>.
-Pin to a specific release with `:0.10.0` instead of `:latest`. Then open
+Pin to a specific release with `:0.11.0` instead of `:latest`. Then open
 <http://localhost:8765>.
 
 The same bind-mount, OS-specific quoting, stop, and Linux file-ownership
