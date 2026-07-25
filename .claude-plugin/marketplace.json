@@ -1,0 +1,13 @@
+{
+  "name": "aibaclaudeprompts",
+  "owner": {
+    "name": "aibastion"
+  },
+  "plugins": [
+    {
+      "name": "aibastion",
+      "source": "./aibastion-plugin",
+      "description": "Slash commands (/aibastion:*) and MCP server registration for checking Claude Code session cost, context, and subscription usage."
+    }
+  ]
+}
