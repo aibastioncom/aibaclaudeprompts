@@ -90,6 +90,10 @@ export type CostFileMeta = FileMeta & {
   // "Segment: reset" sidecar header) — counted in full, used for a
   // reset hidden behind an ascending cost.
   forced_reset: boolean;
+  // "mcp" when this capture was saved through the MCP server's save_cost
+  // tool rather than this web UI's paste box; null otherwise (including
+  // every capture saved before this field existed).
+  saved_via: string | null;
 };
 
 // /usage's "Total cost" line accrues cumulatively within a session exactly
@@ -185,7 +189,10 @@ export const api = {
   getCost: (sid: string) =>
     request<{
       session_id: string;
-      latest: FileMeta | null;
+      // Not run through _enrich_with_cumulative like saved_files below,
+      // so only the base fields + saved_via are present here — not
+      // total/cumulative/segment_reset/forced_reset.
+      latest: (FileMeta & { saved_via: string | null }) | null;
       total: number | null;
       saved_files: CostFileMeta[];
       cost_stale: boolean;

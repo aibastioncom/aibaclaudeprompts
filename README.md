@@ -79,6 +79,25 @@ pattern.
 | POST   | `/sessions/{id}/context/save`            | body `{text}` — paste /context                   |
 | GET    | `/sessions/{id}/combined`                | prompts + total + context                        |
 | GET    | `/files/read?path=`                      | read a saved sidecar (sandboxed)                 |
+| *MCP*  | `/mcp/mcp`                                | 8 tools — see [`MCP.md`](MCP.md)                 |
+
+## MCP server (local-only)
+
+Claude Code itself (or any MCP client) can check your session cost,
+context, or subscription usage, or save a `/cost` paste, in plain
+language — no web UI needed. It's **local-only for now**: run the
+backend on the same machine as Claude Code (below), then:
+
+```sh
+claude mcp add --transport http --scope user aibaclaudeprompts http://localhost:8765/mcp/mcp
+```
+
+Then just ask, e.g. *"what's my current session cost?"* or *"save my
+/cost for this session."*
+
+**Full guide — local-only rationale, live-cost statusline setup for
+macOS/Linux/Windows, all 8 tools, troubleshooting: see
+[`MCP.md`](MCP.md).**
 
 ## 1 — Run with Docker (from Docker Hub)
 
@@ -87,12 +106,17 @@ No clone, no build. Pulls a prebuilt image and starts it; UI on 8765:
 ```sh
 docker run --rm -p 8765:8765 \
   -v ~/.claude/projects:/data/.claude/projects \
+  -v ~/.claude.json:/data/.claude.json:ro \
   --name aibaclaudeprompts \
   aibastion/aibaclaudeprompts:latest
 ```
 
+The second mount (`~/.claude.json`, read-only) is optional — everything
+works without it. See [`MCP.md`](MCP.md) for why MCP itself is
+documented as a **local-run-only** feature for now, not a Docker one.
+
 Image page: <https://hub.docker.com/r/aibastion/aibaclaudeprompts>.
-Pin to a specific release with `:0.8.0` instead of `:latest`. Then open
+Pin to a specific release with `:0.9.0` instead of `:latest`. Then open
 <http://localhost:8765>.
 
 The same bind-mount, OS-specific quoting, stop, and Linux file-ownership
@@ -113,13 +137,18 @@ docker build -t aibaclaudeprompts .
 ### Run
 
 The container reads/writes the host's `~/.claude/projects/` directory via
-a bind mount. Pick the line matching your OS:
+a bind mount. The second mount (`~/.claude.json`, read-only) is optional
+and only relevant if you're experimenting with MCP against this
+container — see [`MCP.md`](MCP.md) for why local (option 3) is the
+documented way to run MCP for now.
+Pick the lines matching your OS:
 
 **macOS / Linux:**
 
 ```sh
 docker run --rm -p 8765:8765 \
   -v ~/.claude/projects:/data/.claude/projects \
+  -v ~/.claude.json:/data/.claude.json:ro \
   --name aibaclaudeprompts \
   aibaclaudeprompts
 ```
@@ -129,6 +158,7 @@ docker run --rm -p 8765:8765 \
 ```powershell
 docker run --rm -p 8765:8765 `
   -v "${env:USERPROFILE}\.claude\projects:/data/.claude/projects" `
+  -v "${env:USERPROFILE}\.claude.json:/data/.claude.json:ro" `
   aibaclaudeprompts
 ```
 
@@ -137,6 +167,7 @@ docker run --rm -p 8765:8765 `
 ```cmd
 docker run --rm -p 8765:8765 ^
   -v "%USERPROFILE%\.claude\projects:/data/.claude/projects" ^
+  -v "%USERPROFILE%\.claude.json:/data/.claude.json:ro" ^
   aibaclaudeprompts
 ```
 

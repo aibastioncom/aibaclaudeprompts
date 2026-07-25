@@ -71,6 +71,8 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
       <Card
         title="Claude projects"
         subtitle="Pick a project to see its sessions"
+        style={styles.card}
+        bodyStyle={styles.cardBody}
         right={
           <View style={styles.searchWrap}>
             <TextInput
@@ -122,6 +124,7 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
         {projects && (
           <FlatList
             data={filtered}
+            style={styles.list}
             keyExtractor={(p) => p.path}
             ItemSeparatorComponent={() => <View style={styles.sep} />}
             renderItem={({ item }) => (
@@ -211,6 +214,9 @@ function cleanName(name: string): string {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, padding: theme.spacing.xl },
+  card: { flex: 1 },
+  cardBody: { flex: 1 },
+  list: { flex: 1 },
   center: { padding: theme.spacing.xl, alignItems: 'center' },
   error: { color: theme.colors.danger, fontFamily: theme.font.mono },
   searchWrap: { width: 220 },

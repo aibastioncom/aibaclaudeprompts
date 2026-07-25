@@ -17,7 +17,6 @@ export function Header({ crumbs, left, right }: Props) {
       {left && <View style={styles.leftSlot}>{left}</View>}
       <View style={styles.left}>
         <Text style={styles.brand}>claudeprompts</Text>
-        <Text style={styles.tagline}>Prompts · spend · context — one place</Text>
         <View style={styles.crumbs}>
           {crumbs.map((c, i) => (
             <View key={i} style={styles.crumbItem}>
@@ -55,7 +54,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.5,
   },
-  tagline: { color: theme.colors.textDim, fontSize: 12 },
   crumbs: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs } as any,
   crumbItem: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs } as any,
   sep: { color: theme.colors.textDim, marginHorizontal: theme.spacing.xs },
