@@ -59,6 +59,8 @@ def save_cost_to_file(
     raw_text: str,
     total_cost: Optional[str],
     segment_reset: bool = False,
+    saved_via: Optional[str] = None,
+    recorded_process_start: Optional[float] = None,
 ) -> Path:
     session_file = Path(session["file"])
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -88,6 +90,21 @@ def save_cost_to_file(
         # _enrich_with_cumulative in aibaclaudeprompts/backend/app.py.
         if segment_reset:
             f.write("Segment: reset\n")
+        # Provenance + process-restart marker, both optional and written
+        # only by the MCP server (backend/app.py's _mcp_save_cost) -- the
+        # UI/TUI paste flow never sets these, so old files and non-MCP
+        # saves are unaffected. saved_via lets the UI badge MCP-originated
+        # captures; recorded_process_start (Claude Code's own per-project
+        # ~/.claude.json "lastStartTime" at save time) lets a later MCP
+        # save detect that a different Claude Code process has since
+        # written the checkpoint, which is unambiguous proof of a fresh
+        # segment even when the raw cost happens to read higher than the
+        # last capture (the ascending-reset case _enrich_with_cumulative's
+        # drop-only heuristic can't see on its own).
+        if saved_via:
+            f.write(f"Saved Via: {saved_via}\n")
+        if recorded_process_start is not None:
+            f.write(f"Process Start: {recorded_process_start}\n")
         f.write("=" * 80 + "\n\n")
         f.write(raw_text.rstrip() + "\n")
 

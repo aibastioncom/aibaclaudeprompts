@@ -1,0 +1,201 @@
+# MCP server
+
+The backend also mounts an MCP server, so Claude Code itself (or any other
+MCP client) can check cost/context/usage or save a `/cost` paste **without
+going through the web UI** — useful for asking Claude Code things like
+"what's my current session cost?" or "save my /cost for this session" in
+plain language, in any project, without switching to a browser.
+
+This feature is **local-machine-only, for now** — see why below — and
+that's a deliberate simplification, not a missing feature: point 1 of the
+setup is always "run the backend on the same machine you run Claude Code
+on."
+
+See [`README.md`](README.md) for the quick-start version of this page.
+
+## Why it has to run on your machine
+
+Every MCP tool here reads files that only make sense on the machine
+actually running Claude Code: `~/.claude/projects/*.jsonl` (sessions),
+`~/.claude.json` (Claude Code's own cost checkpoint), and
+`~/.claude/statusline-cost/*.json` (the live-cost side effect described
+below). A backend running on a remote server or someone else's machine
+would have none of these — it would either error or, worse, silently
+report another machine's data. So for now, run the backend locally
+(**[option 3](README.md#3--run-locally-from-source)** in the README) and
+point Claude Code's MCP client at `http://localhost:8765`.
+
+Docker (README options 1/2) isn't the documented path for MCP yet: it
+already bind-mounts `~/.claude/projects` and `~/.claude.json`, so most
+tools would work, but `check_checkpoint_cost`'s `live_cost` field — the
+freshest and most useful of the automatic cost signals — needs
+`~/.claude/statusline-cost/` too, and that mount (host-written while the
+statusline script runs *outside* the container, read from *inside* it)
+isn't part of the documented Docker setup or tested yet. Local is the
+one fully-supported path for now.
+
+## "cost" vs "usage" — two different things
+
+- **cost** tools (`check_saved_cost`, `check_checkpoint_cost`,
+  `check_total_cost`, `save_cost`) are about **dollars spent**.
+- **usage** tools (`check_subscription_usage`) are about **subscription
+  plan quota %** (the session/week limit on a Claude subscription) — a
+  completely different number, kept under a separate name on purpose so
+  the two are never confused.
+
+## First-time setup
+
+**1. Start the backend locally** (skip if it's already running):
+
+```sh
+cd aibaclaudeprompts/backend
+python3 -m venv .venv          # only first time
+.venv/bin/pip install -r requirements.txt
+.venv/bin/uvicorn app:app --port 8765 --reload
+```
+
+`uvicorn` without `--host` binds to `127.0.0.1` only — the backend (and
+the MCP server mounted on it) is reachable from this machine alone, which
+is what "local-only" means in practice.
+
+**2. Register it with Claude Code** (one-time, from any terminal — it
+doesn't have to be inside this repo):
+
+```sh
+claude mcp add --transport http --scope user aibaclaudeprompts http://localhost:8765/mcp/mcp
+```
+
+`--scope user` makes it available in every project you open Claude Code
+in, not just whichever repo you happened to run the command from — fitting
+since these tools answer "what's my cost/usage right now," a question
+that isn't specific to one project. Verify it registered:
+
+```sh
+claude mcp list
+```
+
+**3. (Recommended) Wire up live cost via the statusline.** Without this
+step, `check_checkpoint_cost`'s `live_cost` field will always be `null`
+and you'll only get Claude Code's end-of-session checkpoint
+(`recorded_checkpoint`, which can lag a still-running session by a
+while) or the last manually-saved `/cost` paste (`check_saved_cost`).
+This repo ships a status line script that, as a side effect of drawing
+Claude Code's status line, also writes the live session cost to
+`~/.claude/statusline-cost/<session_id>.json` — the only place that
+number ever lands on disk before a session ends. Pick your OS:
+
+**macOS / Linux:**
+
+```sh
+cp aibaclaudeprompts/scripts/statusline-command.sh ~/.claude/statusline-command.sh
+chmod +x ~/.claude/statusline-command.sh
+```
+
+Then in `~/.claude/settings.json`:
+
+```json
+"statusLine": { "type": "command", "command": "bash ~/.claude/statusline-command.sh" }
+```
+
+Requires `jq` (`brew install jq` on macOS; usually preinstalled on Linux,
+otherwise your distro's package manager).
+
+**Windows (PowerShell 7 / `pwsh`):**
+
+```powershell
+Copy-Item aibaclaudeprompts\scripts\statusline-command.ps1 "$HOME\.claude\statusline-command.ps1"
+```
+
+Then in `%USERPROFILE%\.claude\settings.json`:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "pwsh -NoProfile -File \"C:\\Users\\<you>\\.claude\\statusline-command.ps1\""
+}
+```
+
+(Substitute your actual username, or use `%USERPROFILE%` if your shell
+expands it — Claude Code runs this command as-is, so an unexpanded
+environment variable will fail.) If you don't have PowerShell 7,
+install it from `winget install Microsoft.PowerShell`.
+
+Either script only takes effect on the **next** status line render (send
+one more message in an existing session, or start a new one) — it won't
+retroactively update a session already mid-response. Full field-by-field
+reference: [`STATUSLINE_NOTES.md`](STATUSLINE_NOTES.md).
+
+**4. Try it.** Open Claude Code in any project and just ask, in plain
+language — no need to know any IDs:
+
+- *"What's my current session cost?"* → Claude Code calls
+  `check_checkpoint_cost` (and/or `check_saved_cost`) for you.
+- *"Save my /cost for this session"* → run `/cost`, paste the output when
+  asked, and Claude Code calls `save_cost` with it.
+- *"List my Claude Code projects"* / *"What sessions do I have in
+  <project>?"* → `list_projects` / `list_sessions`.
+- *"What's my total spend on this project?"* → `check_total_cost`.
+- *"How much of my context window am I using?"* / *"What's my
+  subscription quota usage?"* → `check_context` / `check_subscription_usage`
+  (both need at least one prior `/context` or `/usage` paste saved,
+  either via this MCP server or the web UI).
+
+If the very first call to any tool fails outright, double check step 1
+(backend actually running) and step 2 (`claude mcp list` shows it) before
+anything else.
+
+## Tool reference
+
+- **`check_saved_cost(project?, session_id?)`** — consolidated $ cost from
+  saved `/cost` sidecars (same figure the UI shows). Reflects the last
+  manual `/cost` paste, not live spend.
+- **`check_checkpoint_cost(project?, session_id?)`** — two automatic
+  sources for that session, freshest first: `live_cost` (see step 3
+  above); and `recorded_checkpoint`, the value Claude Code itself
+  checkpointed to `~/.claude.json`, which only updates on session
+  end/backgrounding and can lag a still-running session. Either can be
+  `null` (e.g. no statusline script configured yet, or no checkpoint yet).
+- **`check_total_cost(project?, session_id?)`** — the **"total cost"**
+  counterpart to `check_saved_cost`/`check_checkpoint_cost`'s
+  **"current cost"**: the sum across every session in one project
+  (same segment-summed accounting as `list_projects`), instead of one
+  session's figure.
+- **`save_cost(cost_text, project?, session_id?, segment_reset?)`** —
+  saves a pasted `/cost` output as a sidecar, same as the UI's "Save
+  /cost" box. Refuses to save a total identical to the last saved one
+  (a stale-reuse guard) unless `segment_reset` or `allow_duplicate_total`
+  is set.
+- **`list_projects()`** — every project on this machine.
+- **`list_sessions(project?)`** — sessions for one project, or (if
+  omitted) the 50 most recently modified sessions across every project.
+- **`check_context(project?, session_id?)`** — context-window token
+  usage % from saved `/context` pastes.
+- **`check_subscription_usage(project?, session_id?)`** — subscription
+  session/week quota % from saved `/usage` pastes.
+
+All `check_*`/`save_cost` tools default to the most recently modified
+session (optionally narrowed to one `project`, the directory name from
+`GET /projects` or `list_projects`) when `session_id` is omitted, so
+"check my current cost" works without knowing any IDs — unless two
+sessions were modified within the last ~30s of each other, in which case
+the call raises asking for an explicit `session_id`/`project` rather than
+guessing which one is "current."
+
+## Troubleshooting
+
+- **A tool call errors with "ambiguous session".** Two Claude Code
+  sessions were touched within ~30 seconds of each other and the server
+  refuses to guess which one is "current" — pass an explicit
+  `session_id` (get one from `list_sessions`) or `project`.
+- **`live_cost` is always `null`.** The statusline script (step 3) isn't
+  installed, isn't wired up in `settings.json`, or hasn't fired yet for
+  this session (it only writes after the *first* assistant response in a
+  session). Check with the manual test in `STATUSLINE_NOTES.md`.
+- **`recorded_checkpoint` is always `null`.** Claude Code only
+  checkpoints `~/.claude.json` on session end/backgrounding — a session
+  that's still actively running and has never been backgrounded won't
+  have one yet. This is expected, not a bug.
+- **Claude Code can't reach the server at all.** Confirm the backend is
+  actually running (`curl http://localhost:8765/health`) and that
+  `claude mcp list` shows `aibaclaudeprompts` pointing at
+  `http://localhost:8765/mcp/mcp` (note: `/mcp/mcp`, not `/mcp`).

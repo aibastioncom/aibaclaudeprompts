@@ -1,58 +1,37 @@
 # Status line notes
 
-Not part of this project's application code — this documents the Claude Code
-CLI status line configured on this machine (`~/.claude/`), which happened to
-get set up while working in this repo. Kept here per request as a reference.
+This documents the Claude Code CLI status line scripts shipped in
+`scripts/statusline-command.sh` (macOS/Linux) and
+`scripts/statusline-command.ps1` (Windows) — installed into
+`~/.claude/` per-machine, not run from inside this repo. They started as
+one machine's personal config and were promoted into the repo so any user
+setting up the MCP server's `check_checkpoint_cost` tool gets `live_cost`
+on every OS, not just the machine they were first written on. See the
+README's "MCP server" section for install steps end to end.
 
 ## Where it lives
 
-- **Script:** `~/.claude/statusline-command.sh`
-- **Wiring:** `~/.claude/settings.json` → `statusLine.command = "bash ~/.claude/statusline-command.sh"`
+- **Script:** `~/.claude/statusline-command.sh` (macOS/Linux) or
+  `~/.claude/statusline-command.ps1` (Windows) — copied there from this
+  repo's `scripts/` directory, not referenced in place, so it keeps
+  working even if the repo is moved or deleted later.
+- **Wiring:** `~/.claude/settings.json` → `statusLine.command`:
+  - macOS/Linux: `"bash ~/.claude/statusline-command.sh"`
+  - Windows: `"pwsh -NoProfile -File \"%USERPROFILE%\\.claude\\statusline-command.ps1\""`
 - Both are user-level config, not project-level — they apply to every Claude
-  Code session on this machine, not just this repo. (Project-level override
+  Code session on that machine, not just this repo. (Project-level override
   would live at `.claude/settings.json` inside a given repo; none exists here.)
 
 ## Script body
 
-```bash
-#!/bin/bash
-# Claude Code status line
-# Shows: cwd | model name | context-usage progress bar | session cost
+The canonical, up-to-date script bodies live in the repo, not copy-pasted
+into this doc where they'd drift out of sync:
 
-input=$(cat)
+- [`scripts/statusline-command.sh`](scripts/statusline-command.sh) — macOS/Linux (bash + jq + awk)
+- [`scripts/statusline-command.ps1`](scripts/statusline-command.ps1) — Windows (PowerShell 7+)
 
-cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd')
-case "$cwd" in
-  "$HOME"*) cwd="~${cwd#$HOME}" ;;
-esac
-
-model=$(echo "$input" | jq -r '.model.display_name')
-
-used=$(echo "$input" | jq -r '.context_window.used_percentage // empty')
-bar="░░░░░░░░░░"
-pct="--"
-if [ -n "$used" ]; then
-  pct=$(printf '%.0f' "$used")
-  bar=$(awk -v p="$used" 'BEGIN{
-    f = int(p/10 + 0.5)
-    if (f > 10) f = 10
-    if (f < 0) f = 0
-    s = ""
-    for (i = 0; i < f; i++) s = s "█"
-    for (i = f; i < 10; i++) s = s "░"
-    print s
-  }')
-fi
-
-cost=$(echo "$input" | jq -r '.cost.total_cost_usd // empty')
-extra=""
-if [ -n "$cost" ]; then
-  extra=$(printf ' | $%.2f' "$cost")
-fi
-
-printf '\033[01;32m%s@%s\033[00m:\033[01;34m%s\033[00m \033[02m| %s | Ctx [%s] %s%%%s\033[00m' \
-  "$(whoami)" "$(hostname -s)" "$cwd" "$model" "$bar" "$pct" "$extra"
-```
+Both scripts are functionally equivalent: same stdout format, same
+`~/.claude/statusline-cost/<session_id>.json` side effect.
 
 ## What it displays
 
@@ -86,6 +65,35 @@ Relevant fields consumed here, straight from the official schema
 - `model.display_name`
 - `context_window.used_percentage`
 - `cost.total_cost_usd`
+- `session_id`
+
+## Live-cost side effect (aibaclaudeprompts integration)
+
+Beyond printing to stdout, the script also writes
+`~/.claude/statusline-cost/<session_id>.json` (atomically, via a `.tmp` file
++ `mv`) whenever both `session_id` and `cost.total_cost_usd` are present in
+that invocation's input:
+
+```json
+{"session_id": "<session_id>", "cost_usd": 1.2345, "updated_at": "2026-07-20T14:11:06Z"}
+```
+
+This exists because `aibaclaudeprompts`' MCP `check_checkpoint_cost` tool
+(`backend/app.py`, `_statusline_live_cost_for_session`) previously had no
+way to answer "what's my current cost" with anything better than Claude
+Code's end-of-session `~/.claude.json` checkpoint (which lags a
+still-running session). Since this script already re-renders after every
+assistant message with the live `cost.total_cost_usd`, persisting that
+value as a side effect turns it into the freshest on-disk cost figure
+Claude Code produces anywhere — the tool reads it back as `live_cost`.
+
+This file is machine-specific: it only exists on machines where one of
+these two scripts is installed as the active `statusLine.command`, and
+only updates while the statusline is actually firing (so it goes stale,
+but never disappears, once a session ends). No cleanup job removes old
+sessions' files — consistent with this repo's other Claude Code state
+directories (`~/.claude/backups/`, etc.) that also accumulate without
+pruning.
 
 Fields available but *not* currently used by this script: `cost.total_duration_ms`,
 `cost.total_api_duration_ms`, `cost.total_lines_added/removed`,
@@ -95,13 +103,23 @@ page for the full list if extending this.
 
 ## Manual test
 
+**macOS/Linux:**
+
 ```bash
-echo '{"workspace":{"current_dir":"/home/robert/aish_proj/aibaclaudeprompts"},"model":{"display_name":"Sonnet 5"},"context_window":{"used_percentage":42},"cost":{"total_cost_usd":1.2345}}' \
+echo '{"workspace":{"current_dir":"/home/robert/aish_proj/aibaclaudeprompts"},"model":{"display_name":"Sonnet 5"},"context_window":{"used_percentage":42},"cost":{"total_cost_usd":1.2345},"session_id":"test-session"}' \
   | bash ~/.claude/statusline-command.sh
 ```
 
-Expected: `robert@<host>:~/aish_proj/aibaclaudeprompts | Sonnet 5 | Ctx [████░░░░░░] 42% | $1.23`
-(colors as ANSI escapes, won't render as color when piped to a file/non-tty).
+**Windows (PowerShell):**
+
+```powershell
+'{"workspace":{"current_dir":"C:\\Users\\me\\aibaclaudeprompts"},"model":{"display_name":"Sonnet 5"},"context_window":{"used_percentage":42},"cost":{"total_cost_usd":1.2345},"session_id":"test-session"}' |
+  pwsh -NoProfile -File "$HOME\.claude\statusline-command.ps1"
+```
+
+Expected either way: `user@host:~/aish_proj/aibaclaudeprompts | Sonnet 5 | Ctx [████░░░░░░] 42% | $1.23`
+(colors as ANSI escapes, won't render as color when piped to a file/non-tty),
+plus a `test-session.json` file written under `~/.claude/statusline-cost/`.
 
 ## History / gotchas hit while setting this up
 

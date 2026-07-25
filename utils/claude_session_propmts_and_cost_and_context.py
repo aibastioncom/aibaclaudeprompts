@@ -19,6 +19,11 @@ RAW_COST_RE = re.compile(r"Total cost:\s*\$?([\d.,]+)", re.IGNORECASE)
 # Header line written by save_cost_to_file when the user marks a capture
 # as a fresh session segment (a reset hidden behind an ascending cost).
 SEGMENT_RESET_RE = re.compile(r"^Segment:\s*reset\s*$", re.IGNORECASE | re.MULTILINE)
+# Optional header lines written only by the MCP server's save_cost tool
+# (backend/app.py's _mcp_save_cost) -- see save_cost_to_file. Absent on
+# every UI/TUI-saved file and every file saved before this was added.
+SAVED_VIA_RE = re.compile(r"^Saved Via:\s*(\S+)\s*$", re.IGNORECASE | re.MULTILINE)
+PROCESS_START_RE = re.compile(r"^Process Start:\s*([\d.]+)\s*$", re.IGNORECASE | re.MULTILINE)
 
 PARSED_CONTEXT_RE = re.compile(
     r"Tokens \(parsed\):\s*([\d.]+\s*[kKmM]?)\s*/\s*([\d.]+\s*[kKmM]?)\s*\((\d+)\s*%\)",
@@ -81,6 +86,36 @@ def parse_segment_reset_from_cost_file(cost_file: Path) -> bool:
     except OSError:
         return False
     return SEGMENT_RESET_RE.search(text) is not None
+
+
+def parse_saved_via_from_cost_file(cost_file: Path) -> str | None:
+    """``mcp`` if this capture was saved through the MCP server's
+    save_cost tool, else None (UI/TUI saves, or files predating this
+    header). See save_cost_to_file's saved_via param."""
+    try:
+        text = cost_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    match = SAVED_VIA_RE.search(text)
+    return match.group(1) if match else None
+
+
+def parse_process_start_from_cost_file(cost_file: Path) -> float | None:
+    """Claude Code's ~/.claude.json ``lastStartTime`` (epoch ms) recorded
+    at MCP save time, if any -- see save_cost_to_file's
+    recorded_process_start param and _mcp_detect_process_restart in
+    backend/app.py."""
+    try:
+        text = cost_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    match = PROCESS_START_RE.search(text)
+    if not match:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
 
 
 def parse_usage_from_context_file(context_file: Path) -> dict | None:

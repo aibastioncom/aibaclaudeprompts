@@ -142,6 +142,7 @@ def main() -> int:
     print(f"hub:   https://hub.docker.com/r/{user}/{IMAGE_NAME}/tags")
     print(f"run:   docker run --rm -p 8765:8765 \\")
     print(f"           -v ~/.claude/projects:/data/.claude/projects \\")
+    print(f"           -v ~/.claude.json:/data/.claude.json:ro \\")
     print(f"           {image_latest}")
     return 0
 

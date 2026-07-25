@@ -720,7 +720,7 @@ function CostTab({
   notify: Notify;
   hasName: boolean;
 }) {
-  const [latest, setLatest] = useState<FileMeta | null>(null);
+  const [latest, setLatest] = useState<(FileMeta & { saved_via: string | null }) | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [saved, setSaved] = useState<CostFileMeta[]>([]);
   const [paste, setPaste] = useState('');
@@ -829,6 +829,11 @@ function CostTab({
       <Card
         title="Latest spend"
         subtitle={latest ? latest.name : 'No /cost capture yet'}
+        right={
+          latest?.saved_via === 'mcp' ? (
+            <Text style={styles.historyMcpBadge}>MCP</Text>
+          ) : undefined
+        }
       >
         {latest && <FilePathLink path={latest.path} style={styles.filePath} />}
         <View style={{ marginBottom: theme.spacing.md, marginTop: latest ? theme.spacing.md : 0 }}>
@@ -979,6 +984,9 @@ function CostLikeHistoryCard({
                   )}
                   {f.forced_reset && !f.segment_reset && (
                     <Text style={styles.historyResetBadge}>FRESH</Text>
+                  )}
+                  {'saved_via' in f && f.saved_via === 'mcp' && (
+                    <Text style={styles.historyMcpBadge}>MCP</Text>
                   )}
                 </View>
                 <FilePathLink path={f.path} style={styles.filePath} />
@@ -1811,6 +1819,18 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     borderWidth: 1,
     borderColor: theme.colors.warning,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 3,
+  },
+  // Neutral (not accent/warning) — provenance, not a status to react to.
+  historyMcpBadge: {
+    color: theme.colors.textDim,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 1,
+    borderWidth: 1,
+    borderColor: theme.colors.textDim,
     paddingHorizontal: 6,
     paddingVertical: 1,
     borderRadius: 3,
