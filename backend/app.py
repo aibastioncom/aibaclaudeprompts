@@ -11,6 +11,7 @@ React Native Web frontend can:
 from __future__ import annotations
 
 import contextlib
+import csv
 import functools
 import logging
 import os
@@ -767,24 +768,56 @@ def _export_filename(ext: str) -> str:
     return f"aibastion_sessions_{stamp}.{ext}"
 
 
+def _build_sessions_workbook(rows: list[list]) -> Workbook:
+    """Shared .xlsx builder for the REST route and the export_sessions_xlsx
+    MCP tool, so both produce byte-identical output for the same rows."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sessions"
+    ws.append(_EXPORT_HEADERS)
+    for row in rows:
+        ws.append(row)
+    for i, header in enumerate(_EXPORT_HEADERS, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = max(14, len(header) + 2)
+    return wb
+
+
+def _write_sessions_csv(f, rows: list[list]) -> None:
+    """Shared .csv writer for the REST route and the export_sessions_csv
+    MCP tool. f is any writable text file-like object (StringIO for the
+    route, a real file for the MCP tool)."""
+    writer = csv.writer(f)
+    writer.writerow(_EXPORT_HEADERS)
+    writer.writerows(rows)
+
+
+def _resolve_export_path(output_path: Optional[str], ext: str) -> Path:
+    """Where an MCP export tool should write its file. This MCP server is
+    local-run-only (see CLAUDE.md), so writing straight to a path on this
+    machine is the natural equivalent of the browser download the REST
+    /export/sessions.* routes produce for the web UI.
+
+    output_path may be an exact file path, or an existing directory (a
+    timestamped filename is generated for you, same scheme as the REST
+    routes' Content-Disposition). Omitted: ~/Downloads if it exists, else
+    the home directory.
+    """
+    if output_path:
+        path = Path(output_path).expanduser()
+        return path / _export_filename(ext) if path.is_dir() else path
+    downloads = Path.home() / "Downloads"
+    base = downloads if downloads.is_dir() else Path.home()
+    return base / _export_filename(ext)
+
+
 @app.get("/export/sessions.xlsx")
 def export_sessions_excel() -> Response:
     """Every session across every project as a single .xlsx, for offline
     analysis."""
     from io import BytesIO
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Sessions"
-    ws.append(_EXPORT_HEADERS)
-    for row in _export_session_rows():
-        ws.append(row)
-
-    for i, header in enumerate(_EXPORT_HEADERS, start=1):
-        ws.column_dimensions[get_column_letter(i)].width = max(14, len(header) + 2)
-
     buf = BytesIO()
-    wb.save(buf)
+    _build_sessions_workbook(_export_session_rows()).save(buf)
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -795,13 +828,10 @@ def export_sessions_excel() -> Response:
 @app.get("/export/sessions.csv")
 def export_sessions_csv() -> Response:
     """Same rows as export_sessions_excel, as CSV."""
-    import csv
     from io import StringIO
 
     buf = StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(_EXPORT_HEADERS)
-    writer.writerows(_export_session_rows())
+    _write_sessions_csv(buf, _export_session_rows())
     return Response(
         content=buf.getvalue(),
         media_type="text/csv",
@@ -1410,6 +1440,38 @@ def _mcp_check_subscription_usage(project: Optional[str] = None, session_id: Opt
     target the same way check_saved_cost does."""
     session = _resolve_target_session(project, session_id)
     return get_usage(session["session_id"])
+
+
+@mcp_server.tool(name="export_sessions_xlsx")
+@_mcp_tool_logger("export_sessions_xlsx")
+def _mcp_export_sessions_xlsx(output_path: Optional[str] = None) -> dict:
+    """Write every session across every project to a local .xlsx file --
+    same rows/columns as GET /export/sessions.xlsx (Project, Session Name,
+    Session ID, Cost, Cost Stale, Modified, Usage Cost, Usage Session %,
+    Usage Week %), saved straight to disk instead of downloaded through a
+    browser -- see _resolve_export_path for why that's the right MCP
+    equivalent here.
+
+    output_path: an exact file path, or a directory to drop a timestamped
+    file into. Omitted: ~/Downloads if it exists, else the home
+    directory. Returns the path actually written and the row count.
+    """
+    rows = _export_session_rows()
+    path = _resolve_export_path(output_path, "xlsx")
+    _build_sessions_workbook(rows).save(path)
+    return {"path": str(path), "row_count": len(rows)}
+
+
+@mcp_server.tool(name="export_sessions_csv")
+@_mcp_tool_logger("export_sessions_csv")
+def _mcp_export_sessions_csv(output_path: Optional[str] = None) -> dict:
+    """Same rows as export_sessions_xlsx, written as .csv instead -- same
+    output_path semantics and return shape."""
+    rows = _export_session_rows()
+    path = _resolve_export_path(output_path, "csv")
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        _write_sessions_csv(f, rows)
+    return {"path": str(path), "row_count": len(rows)}
 
 
 app.mount("/mcp", mcp_server.streamable_http_app())
