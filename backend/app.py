@@ -11,6 +11,7 @@ React Native Web frontend can:
 from __future__ import annotations
 
 import contextlib
+import csv
 import functools
 import logging
 import os
@@ -35,9 +36,11 @@ if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 
 import ftfy
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from mcp.server.fastmcp import FastMCP
+from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel
 
 import claude_find_sesion_id as finder
@@ -61,7 +64,7 @@ def _repair_mojibake(text: str) -> str:
     return ftfy.fix_text(text)
 
 
-APP_VERSION = os.environ.get("VERSION", "0.11.0")
+APP_VERSION = os.environ.get("VERSION", "0.12.0")
 
 # App-level config (single global setting today: which usage-tracking mode
 # the UI foregrounds). Persisted next to the Claude data dir so it survives
@@ -676,29 +679,164 @@ def _session_usage_summary(session: dict) -> Optional[dict]:
     }
 
 
+def _enrich_session(s: dict) -> dict:
+    """Populate cost/staleness/mtime/usage fields on a session dict in
+    place. Shared by the sessions list endpoint and the Excel export so
+    both report identical numbers."""
+    session_file = Path(s["file"])
+    cost_file = combined_mod._find_latest_sidecar(session_file, "cost")
+    s["cost"] = _cumulative_cost_for_session(s)
+    try:
+        s["mtime"] = session_file.stat().st_mtime
+    except OSError:
+        s["mtime"] = 0.0
+    # Allow one trailing prompt after /cost (the user's "bye"/exit
+    # line). Two or more means real work happened post-capture → cost
+    # is stale. Same threshold applies symmetrically when no cost has
+    # ever been saved (cost_missing).
+    s.update(_compute_cost_staleness(session_file, cost_file))
+    # Subscription usage summary for this session: cumulative notional
+    # cost (same delta/reset accounting as $ cost) plus latest quota %.
+    # The UI sums this with `s["cost"]` rather than switching between
+    # them — see _session_usage_summary. None when no /usage captured.
+    s["usage"] = _session_usage_summary(s)
+    return s
+
+
 @app.get("/projects/{project_name}/sessions")
 def list_sessions(project_name: str) -> list[dict]:
     project = _project_by_name(project_name)
     sessions = finder.get_sessions(project)
     for s in sessions:
-        session_file = Path(s["file"])
-        cost_file = combined_mod._find_latest_sidecar(session_file, "cost")
-        s["cost"] = _cumulative_cost_for_session(s)
-        try:
-            s["mtime"] = session_file.stat().st_mtime
-        except OSError:
-            s["mtime"] = 0.0
-        # Allow one trailing prompt after /cost (the user's "bye"/exit
-        # line). Two or more means real work happened post-capture → cost
-        # is stale. Same threshold applies symmetrically when no cost has
-        # ever been saved (cost_missing).
-        s.update(_compute_cost_staleness(session_file, cost_file))
-        # Subscription usage summary for this session: cumulative notional
-        # cost (same delta/reset accounting as $ cost) plus latest quota %.
-        # The UI sums this with `s["cost"]` rather than switching between
-        # them — see _session_usage_summary. None when no /usage captured.
-        s["usage"] = _session_usage_summary(s)
+        _enrich_session(s)
     return sessions
+
+
+_EXPORT_HEADERS = [
+    "Project",
+    "Session Name",
+    "Session ID",
+    "Cost ($)",
+    "Cost Stale",
+    "Modified (UTC)",
+    "Usage Cost ($)",
+    "Usage Session %",
+    "Usage Week %",
+]
+
+
+def _export_session_rows() -> list[list]:
+    """One row per session across every project, in _EXPORT_HEADERS order.
+    Reuses _enrich_session so both the .xlsx and .csv exports match what
+    the sessions list endpoint/UI already show — no separate accounting."""
+    from datetime import datetime, timezone
+
+    rows = []
+    for project in finder.get_projects():
+        display = finder.project_display_name(project)
+        for s in finder.get_sessions(project):
+            _enrich_session(s)
+            usage = s.get("usage") or {}
+            mtime = s.get("mtime")
+            modified = (
+                datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                if mtime
+                else ""
+            )
+            rows.append(
+                [
+                    display,
+                    s.get("session_name"),
+                    s.get("session_id"),
+                    s.get("cost"),
+                    bool(s.get("cost_stale")),
+                    modified,
+                    usage.get("total_cost"),
+                    usage.get("session_percent"),
+                    usage.get("week_percent"),
+                ]
+            )
+    return rows
+
+
+def _export_filename(ext: str) -> str:
+    # "aibastion_" prefix distinguishes this file from any other export a
+    # user might have downloaded, once it's sitting in a Downloads folder.
+    from datetime import datetime, timezone
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return f"aibastion_sessions_{stamp}.{ext}"
+
+
+def _build_sessions_workbook(rows: list[list]) -> Workbook:
+    """Shared .xlsx builder for the REST route and the export_sessions_xlsx
+    MCP tool, so both produce byte-identical output for the same rows."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sessions"
+    ws.append(_EXPORT_HEADERS)
+    for row in rows:
+        ws.append(row)
+    for i, header in enumerate(_EXPORT_HEADERS, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = max(14, len(header) + 2)
+    return wb
+
+
+def _write_sessions_csv(f, rows: list[list]) -> None:
+    """Shared .csv writer for the REST route and the export_sessions_csv
+    MCP tool. f is any writable text file-like object (StringIO for the
+    route, a real file for the MCP tool)."""
+    writer = csv.writer(f)
+    writer.writerow(_EXPORT_HEADERS)
+    writer.writerows(rows)
+
+
+def _resolve_export_path(output_path: Optional[str], ext: str) -> Path:
+    """Where an MCP export tool should write its file. This MCP server is
+    local-run-only (see CLAUDE.md), so writing straight to a path on this
+    machine is the natural equivalent of the browser download the REST
+    /export/sessions.* routes produce for the web UI.
+
+    output_path may be an exact file path, or an existing directory (a
+    timestamped filename is generated for you, same scheme as the REST
+    routes' Content-Disposition). Omitted: ~/Downloads if it exists, else
+    the home directory.
+    """
+    if output_path:
+        path = Path(output_path).expanduser()
+        return path / _export_filename(ext) if path.is_dir() else path
+    downloads = Path.home() / "Downloads"
+    base = downloads if downloads.is_dir() else Path.home()
+    return base / _export_filename(ext)
+
+
+@app.get("/export/sessions.xlsx")
+def export_sessions_excel() -> Response:
+    """Every session across every project as a single .xlsx, for offline
+    analysis."""
+    from io import BytesIO
+
+    buf = BytesIO()
+    _build_sessions_workbook(_export_session_rows()).save(buf)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{_export_filename("xlsx")}"'},
+    )
+
+
+@app.get("/export/sessions.csv")
+def export_sessions_csv() -> Response:
+    """Same rows as export_sessions_excel, as CSV."""
+    from io import StringIO
+
+    buf = StringIO()
+    _write_sessions_csv(buf, _export_session_rows())
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{_export_filename("csv")}"'},
+    )
 
 
 @app.get("/projects/{project_name}/stats")
@@ -1302,6 +1440,38 @@ def _mcp_check_subscription_usage(project: Optional[str] = None, session_id: Opt
     target the same way check_saved_cost does."""
     session = _resolve_target_session(project, session_id)
     return get_usage(session["session_id"])
+
+
+@mcp_server.tool(name="export_sessions_xlsx")
+@_mcp_tool_logger("export_sessions_xlsx")
+def _mcp_export_sessions_xlsx(output_path: Optional[str] = None) -> dict:
+    """Write every session across every project to a local .xlsx file --
+    same rows/columns as GET /export/sessions.xlsx (Project, Session Name,
+    Session ID, Cost, Cost Stale, Modified, Usage Cost, Usage Session %,
+    Usage Week %), saved straight to disk instead of downloaded through a
+    browser -- see _resolve_export_path for why that's the right MCP
+    equivalent here.
+
+    output_path: an exact file path, or a directory to drop a timestamped
+    file into. Omitted: ~/Downloads if it exists, else the home
+    directory. Returns the path actually written and the row count.
+    """
+    rows = _export_session_rows()
+    path = _resolve_export_path(output_path, "xlsx")
+    _build_sessions_workbook(rows).save(path)
+    return {"path": str(path), "row_count": len(rows)}
+
+
+@mcp_server.tool(name="export_sessions_csv")
+@_mcp_tool_logger("export_sessions_csv")
+def _mcp_export_sessions_csv(output_path: Optional[str] = None) -> dict:
+    """Same rows as export_sessions_xlsx, written as .csv instead -- same
+    output_path semantics and return shape."""
+    rows = _export_session_rows()
+    path = _resolve_export_path(output_path, "csv")
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        _write_sessions_csv(f, rows)
+    return {"path": str(path), "row_count": len(rows)}
 
 
 app.mount("/mcp", mcp_server.streamable_http_app())

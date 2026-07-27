@@ -2,6 +2,8 @@ import React, { useEffect, useState, useMemo } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Linking,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -74,14 +76,36 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
         style={styles.card}
         bodyStyle={styles.cardBody}
         right={
-          <View style={styles.searchWrap}>
-            <TextInput
-              value={filter}
-              onChangeText={setFilter}
-              placeholder="Filter projects…"
-              placeholderTextColor={theme.colors.textDim}
-              style={styles.input}
-            />
+          <View style={styles.headerActions}>
+            <View style={styles.searchWrap}>
+              <TextInput
+                value={filter}
+                onChangeText={setFilter}
+                placeholder="Filter projects…"
+                placeholderTextColor={theme.colors.textDim}
+                style={styles.input}
+              />
+            </View>
+            <Pressable
+              onPress={() => downloadExport(api.exportSessionsExcelUrl())}
+              style={({ hovered, pressed }: any) => [
+                styles.exportBtn,
+                hovered && styles.exportBtnHover,
+                pressed && styles.exportBtnPress,
+              ]}
+            >
+              <Text style={styles.exportBtnText}>Export to Excel</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => downloadExport(api.exportSessionsCsvUrl())}
+              style={({ hovered, pressed }: any) => [
+                styles.exportBtn,
+                hovered && styles.exportBtnHover,
+                pressed && styles.exportBtnPress,
+              ]}
+            >
+              <Text style={styles.exportBtnText}>Export to CSV</Text>
+            </Pressable>
           </View>
         }
       >
@@ -206,6 +230,17 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
   );
 }
 
+function downloadExport(url: string) {
+  // Web: window.open triggers the browser's normal download flow
+  // (Content-Disposition does the rest). Native: fall back to Linking so
+  // the OS handles the file.
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.open(url, '_blank');
+  } else {
+    Linking.openURL(url);
+  }
+}
+
 function cleanName(name: string): string {
   // ~/.claude/projects encodes paths with leading dashes; show a friendlier
   // version while keeping the raw path visible underneath.
@@ -219,7 +254,24 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   center: { padding: theme.spacing.xl, alignItems: 'center' },
   error: { color: theme.colors.danger, fontFamily: theme.font.mono },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm } as any,
   searchWrap: { width: 220 },
+  exportBtn: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  exportBtnHover: { borderColor: theme.colors.accent },
+  exportBtnPress: { backgroundColor: theme.colors.bg },
+  exportBtnText: {
+    color: theme.colors.textDim,
+    fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    fontWeight: '600',
+  },
   input: {
     backgroundColor: theme.colors.inputBg,
     color: theme.colors.text,
