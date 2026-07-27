@@ -268,4 +268,9 @@ export const api = {
     request<{ path: string; content: string }>(
       `/files/read?path=${encodeURIComponent(path)}`,
     ),
+
+  // Direct download URLs — the browser/Linking follows the Content-Disposition
+  // header, so there's no JSON response to parse here (unlike `request`).
+  exportSessionsExcelUrl: () => `${API_BASE}/export/sessions.xlsx`,
+  exportSessionsCsvUrl: () => `${API_BASE}/export/sessions.csv`,
 };

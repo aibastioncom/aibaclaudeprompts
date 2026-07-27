@@ -35,9 +35,11 @@ if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 
 import ftfy
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from mcp.server.fastmcp import FastMCP
+from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel
 
 import claude_find_sesion_id as finder
@@ -676,29 +678,135 @@ def _session_usage_summary(session: dict) -> Optional[dict]:
     }
 
 
+def _enrich_session(s: dict) -> dict:
+    """Populate cost/staleness/mtime/usage fields on a session dict in
+    place. Shared by the sessions list endpoint and the Excel export so
+    both report identical numbers."""
+    session_file = Path(s["file"])
+    cost_file = combined_mod._find_latest_sidecar(session_file, "cost")
+    s["cost"] = _cumulative_cost_for_session(s)
+    try:
+        s["mtime"] = session_file.stat().st_mtime
+    except OSError:
+        s["mtime"] = 0.0
+    # Allow one trailing prompt after /cost (the user's "bye"/exit
+    # line). Two or more means real work happened post-capture → cost
+    # is stale. Same threshold applies symmetrically when no cost has
+    # ever been saved (cost_missing).
+    s.update(_compute_cost_staleness(session_file, cost_file))
+    # Subscription usage summary for this session: cumulative notional
+    # cost (same delta/reset accounting as $ cost) plus latest quota %.
+    # The UI sums this with `s["cost"]` rather than switching between
+    # them — see _session_usage_summary. None when no /usage captured.
+    s["usage"] = _session_usage_summary(s)
+    return s
+
+
 @app.get("/projects/{project_name}/sessions")
 def list_sessions(project_name: str) -> list[dict]:
     project = _project_by_name(project_name)
     sessions = finder.get_sessions(project)
     for s in sessions:
-        session_file = Path(s["file"])
-        cost_file = combined_mod._find_latest_sidecar(session_file, "cost")
-        s["cost"] = _cumulative_cost_for_session(s)
-        try:
-            s["mtime"] = session_file.stat().st_mtime
-        except OSError:
-            s["mtime"] = 0.0
-        # Allow one trailing prompt after /cost (the user's "bye"/exit
-        # line). Two or more means real work happened post-capture → cost
-        # is stale. Same threshold applies symmetrically when no cost has
-        # ever been saved (cost_missing).
-        s.update(_compute_cost_staleness(session_file, cost_file))
-        # Subscription usage summary for this session: cumulative notional
-        # cost (same delta/reset accounting as $ cost) plus latest quota %.
-        # The UI sums this with `s["cost"]` rather than switching between
-        # them — see _session_usage_summary. None when no /usage captured.
-        s["usage"] = _session_usage_summary(s)
+        _enrich_session(s)
     return sessions
+
+
+_EXPORT_HEADERS = [
+    "Project",
+    "Session Name",
+    "Session ID",
+    "Cost ($)",
+    "Cost Stale",
+    "Modified (UTC)",
+    "Usage Cost ($)",
+    "Usage Session %",
+    "Usage Week %",
+]
+
+
+def _export_session_rows() -> list[list]:
+    """One row per session across every project, in _EXPORT_HEADERS order.
+    Reuses _enrich_session so both the .xlsx and .csv exports match what
+    the sessions list endpoint/UI already show — no separate accounting."""
+    from datetime import datetime, timezone
+
+    rows = []
+    for project in finder.get_projects():
+        display = finder.project_display_name(project)
+        for s in finder.get_sessions(project):
+            _enrich_session(s)
+            usage = s.get("usage") or {}
+            mtime = s.get("mtime")
+            modified = (
+                datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                if mtime
+                else ""
+            )
+            rows.append(
+                [
+                    display,
+                    s.get("session_name"),
+                    s.get("session_id"),
+                    s.get("cost"),
+                    bool(s.get("cost_stale")),
+                    modified,
+                    usage.get("total_cost"),
+                    usage.get("session_percent"),
+                    usage.get("week_percent"),
+                ]
+            )
+    return rows
+
+
+def _export_filename(ext: str) -> str:
+    # "aibastion_" prefix distinguishes this file from any other export a
+    # user might have downloaded, once it's sitting in a Downloads folder.
+    from datetime import datetime, timezone
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return f"aibastion_sessions_{stamp}.{ext}"
+
+
+@app.get("/export/sessions.xlsx")
+def export_sessions_excel() -> Response:
+    """Every session across every project as a single .xlsx, for offline
+    analysis."""
+    from io import BytesIO
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sessions"
+    ws.append(_EXPORT_HEADERS)
+    for row in _export_session_rows():
+        ws.append(row)
+
+    for i, header in enumerate(_EXPORT_HEADERS, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = max(14, len(header) + 2)
+
+    buf = BytesIO()
+    wb.save(buf)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{_export_filename("xlsx")}"'},
+    )
+
+
+@app.get("/export/sessions.csv")
+def export_sessions_csv() -> Response:
+    """Same rows as export_sessions_excel, as CSV."""
+    import csv
+    from io import StringIO
+
+    buf = StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(_EXPORT_HEADERS)
+    writer.writerows(_export_session_rows())
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{_export_filename("csv")}"'},
+    )
 
 
 @app.get("/projects/{project_name}/stats")
