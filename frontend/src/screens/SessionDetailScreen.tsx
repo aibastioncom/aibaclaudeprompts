@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -590,12 +591,7 @@ function PromptsTab({
         {prompts && prompts.length > 0 && (
           <View>
             {prompts.map((p, i) => (
-              <View key={i} style={styles.promptRow}>
-                <Text style={styles.promptIdx}>#{i + 1}</Text>
-                <Text style={styles.promptText} selectable>
-                  {p}
-                </Text>
-              </View>
+              <PromptRow key={i} index={i} text={p} />
             ))}
           </View>
         )}
@@ -607,6 +603,59 @@ function PromptsTab({
         emptyHint="Press “Save prompts to .txt” above to create one."
       />
     </>
+  );
+}
+
+// ~10 lines at promptText's fontSize/lineHeight — prompts taller than this
+// collapse behind a "Show more" toggle that slides open/closed.
+const PROMPT_COLLAPSED_HEIGHT = 200;
+
+function PromptRow({ index, text }: { index: number; text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [fullHeight, setFullHeight] = useState<number | null>(null);
+  const anim = useRef(new Animated.Value(PROMPT_COLLAPSED_HEIGHT)).current;
+
+  const overflows = fullHeight != null && fullHeight > PROMPT_COLLAPSED_HEIGHT + 1;
+
+  const onTextLayout = (e: any) => {
+    const h = e.nativeEvent.layout.height;
+    setFullHeight((prev) => (prev == null ? h : prev));
+  };
+
+  const toggle = () => {
+    const next = !expanded;
+    setExpanded(next);
+    Animated.timing(anim, {
+      toValue: next ? fullHeight ?? PROMPT_COLLAPSED_HEIGHT : PROMPT_COLLAPSED_HEIGHT,
+      duration: 220,
+      useNativeDriver: false,
+    }).start();
+  };
+
+  return (
+    <View style={styles.promptRow}>
+      <Text style={styles.promptIdx}>#{index + 1}</Text>
+      <View style={{ flex: 1 }}>
+        <Animated.View style={{ maxHeight: anim, overflow: 'hidden' }}>
+          <Text onLayout={onTextLayout} style={styles.promptText} selectable>
+            {text}
+          </Text>
+        </Animated.View>
+        {overflows && (
+          <Pressable
+            onPress={toggle}
+            style={(state: any) => [
+              styles.promptToggle,
+              state.hovered && styles.promptToggleHover,
+            ]}
+          >
+            <Text style={styles.promptToggleText}>
+              {expanded ? '▲ Show less' : '▼ Show more'}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
   );
 }
 
@@ -1710,6 +1759,18 @@ const styles = StyleSheet.create({
     paddingTop: 2,
   },
   promptText: { color: theme.colors.text, fontSize: 13, flex: 1, lineHeight: 20 },
+  promptToggle: {
+    alignSelf: 'flex-start',
+    marginTop: theme.spacing.xs,
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+  },
+  promptToggleHover: { opacity: 0.75 },
+  promptToggleText: {
+    color: theme.colors.accent,
+    fontSize: 12,
+    fontWeight: '600',
+  },
 
   textarea: {
     minHeight: 180,
