@@ -132,6 +132,11 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Content-Disposition carries the export filename; without exposing it
+    # the browser fetch() hands back `null` and the frontend falls back to
+    # a generic name. Content-Length lets the UI show a real progress
+    # bar / file size without buffering the whole body.
+    expose_headers=["Content-Disposition", "Content-Length"],
 )
 
 

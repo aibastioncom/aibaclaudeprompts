@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -12,23 +12,72 @@ import {
 } from 'react-native';
 import { theme } from '../theme';
 import { Card } from '../components/Card';
+import { Icon, type IconName } from '../components/Icon';
+import { ToastKind } from '../components/Toast';
 import { api, Project } from '../api';
 
 type Props = {
   onPick: (project: Project) => void;
   onStats: (project: Project) => void;
+  notify: (kind: ToastKind, text: string) => void;
 };
 
-export function ProjectsScreen({ onPick, onStats }: Props) {
+// Per-format export metadata. Tracked in component state so the UI can
+// show "last export: 1.2 KB, 2 min ago" without re-hitting the backend.
+type ExportFormat = 'xlsx' | 'csv';
+type ExportStatus = 'idle' | 'downloading' | 'done' | 'error';
+type ExportState = {
+  status: ExportStatus;
+  filename: string | null;
+  bytes: number | null;
+  when: number | null;
+};
+
+function emptyExportState(): ExportState {
+  return { status: 'idle', filename: null, bytes: null, when: null };
+}
+
+function formatBytes(n: number | null): string {
+  if (n == null) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function timeAgo(ts: number | null): string {
+  if (ts == null) return '';
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.round(h / 24)}d ago`;
+}
+
+export function ProjectsScreen({ onPick, onStats, notify }: Props) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const [exports, setExports] = useState<Record<ExportFormat, ExportState>>({
+    xlsx: emptyExportState(),
+    csv: emptyExportState(),
+  });
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     api
       .projects()
       .then(setProjects)
       .catch((e) => setError(String(e)));
+  }, []);
+
+  // Lightweight ticker so the "last export: 12s ago" relative time stays
+  // current without each ExportButton owning its own setInterval. 15s is
+  // fine granularity — humans don't notice <15s drift on a passive label.
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 15000);
+    return () => clearInterval(id);
   }, []);
 
   const filtered = useMemo(() => {
@@ -86,26 +135,28 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
                 style={styles.input}
               />
             </View>
-            <Pressable
-              onPress={() => downloadExport(api.exportSessionsExcelUrl())}
-              style={({ hovered, pressed }: any) => [
-                styles.exportBtn,
-                hovered && styles.exportBtnHover,
-                pressed && styles.exportBtnPress,
-              ]}
-            >
-              <Text style={styles.exportBtnText}>Export to Excel</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => downloadExport(api.exportSessionsCsvUrl())}
-              style={({ hovered, pressed }: any) => [
-                styles.exportBtn,
-                hovered && styles.exportBtnHover,
-                pressed && styles.exportBtnPress,
-              ]}
-            >
-              <Text style={styles.exportBtnText}>Export to CSV</Text>
-            </Pressable>
+            <View style={styles.exportGroup}>
+              <ExportButton
+                format="xlsx"
+                icon="spreadsheet"
+                label="Excel"
+                url={api.exportSessionsExcelUrl()}
+                state={exports.xlsx}
+                onUpdate={(s) =>
+                  setExports((prev) => ({ ...prev, xlsx: s }))
+                }
+                notify={notify}
+              />
+              <ExportButton
+                format="csv"
+                icon="csv"
+                label="CSV"
+                url={api.exportSessionsCsvUrl()}
+                state={exports.csv}
+                onUpdate={(s) => setExports((prev) => ({ ...prev, csv: s }))}
+                notify={notify}
+              />
+            </View>
           </View>
         }
       >
@@ -230,15 +281,178 @@ export function ProjectsScreen({ onPick, onStats }: Props) {
   );
 }
 
-function downloadExport(url: string) {
-  // Web: window.open triggers the browser's normal download flow
-  // (Content-Disposition does the rest). Native: fall back to Linking so
-  // the OS handles the file.
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    window.open(url, '_blank');
-  } else {
-    Linking.openURL(url);
-  }
+// --- ExportButton ----------------------------------------------------------
+
+type ExportButtonProps = {
+  format: ExportFormat;
+  icon: IconName;
+  label: string;
+  url: string;
+  state: ExportState;
+  onUpdate: (s: ExportState) => void;
+  notify: (kind: ToastKind, text: string) => void;
+};
+
+// One themed, stateful export button per format. Pulls its accent color
+// from theme.colors (excel/csv) so the green/blue brand cue is always
+// present and the icon + border visibly react to hover. The download
+// itself fetches the blob so we can surface the real file size in the
+// "last export" line below — window.open() gave no feedback past "did a
+// browser dialog appear?", which was the UX gap this whole change closes.
+function ExportButton({
+  format,
+  icon,
+  label,
+  url,
+  state,
+  onUpdate,
+  notify,
+}: ExportButtonProps) {
+  const accent = format === 'xlsx' ? theme.colors.excel : theme.colors.csv;
+  const accentDim =
+    format === 'xlsx' ? theme.colors.excelDim : theme.colors.csvDim;
+
+  const handlePress = async () => {
+    if (state.status === 'downloading') return; // ignore double-clicks
+    onUpdate({ status: 'downloading', filename: null, bytes: null, when: null });
+    try {
+      // Web: fetch the blob so we can read Content-Length and trigger a
+      // download via an <a download> click. This gives us real file size
+      // for the "last export" label and a programmatic anchor so popup
+      // blockers don't eat window.open(). Native: hand off to Linking so
+      // the OS handles the file natively.
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        // Backend sends Content-Disposition: attachment; filename="…". The
+        // anchor's download attribute is the fallback if the header is
+        // missing (e.g. older browsers / CORS-stripped proxies / cached
+        // frontend with a backend that predates the CORS expose_headers
+        // fix). Build the same `aibastion_sessions_<UTC>.<ext>` shape
+        // locally so the fallback filename still matches the server's
+        // contract — the user should never see a stray `${format}_sessions`
+        // download. UTC mirrors the backend's `_export_filename`:
+        // `datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")`.
+        const disp =
+          res.headers.get('Content-Disposition') ||
+          res.headers.get('content-disposition') ||
+          '';
+        const m = /filename="?([^"]+)"?/.exec(disp);
+        const filename =
+          m?.[1] ||
+          (() => {
+            // `YYYYMMDD_HHMMSS` in UTC — same shape as the backend's
+            // `datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")` so
+            // the fallback filename is byte-identical to the server's
+            // when the CORS header round-trip works.
+            const d = new Date();
+            const pad = (n: number) => String(n).padStart(2, '0');
+            const stamp =
+              `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
+              `_${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
+            return `aibastion_sessions_${stamp}.${format}`;
+          })();
+        const url2 = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url2;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        // Free the blob URL on the next tick so the click has a chance to
+        // fire first; revoking synchronously cancels some browsers' save
+        // dialog before it opens.
+        setTimeout(() => URL.revokeObjectURL(url2), 0);
+        onUpdate({
+          status: 'done',
+          filename,
+          bytes: blob.size,
+          when: Date.now(),
+        });
+        notify(
+          'success',
+          `${label} downloaded: ${filename} (${formatBytes(blob.size)})`,
+        );
+      } else {
+        Linking.openURL(url);
+        onUpdate({
+          status: 'done',
+          filename: null,
+          bytes: null,
+          when: Date.now(),
+        });
+        notify('info', `${label} download started`);
+      }
+    } catch (e) {
+      onUpdate({
+        status: 'error',
+        filename: state.filename,
+        bytes: state.bytes,
+        when: state.when,
+      });
+      notify('error', `${label} export failed: ${String(e)}`);
+    }
+  };
+
+  const isDownloading = state.status === 'downloading';
+  const isError = state.status === 'error';
+
+  return (
+    <View style={styles.exportBtnWrap}>
+      <Pressable
+        onPress={handlePress}
+        disabled={isDownloading}
+        accessibilityRole="button"
+        accessibilityLabel={`Export to ${label}`}
+        accessibilityHint={
+          state.filename
+            ? `Last export: ${state.filename}, ${formatBytes(state.bytes)}`
+            : `Download all sessions as a ${label} file`
+        }
+        style={({ hovered, pressed }: any) => [
+          styles.exportBtn,
+          { borderColor: isError ? theme.colors.danger : accent },
+          hovered && [
+            styles.exportBtnHover,
+            { backgroundColor: accentDim, borderColor: accent },
+          ],
+          pressed && styles.exportBtnPress,
+          isDownloading && styles.exportBtnBusy,
+        ]}
+      >
+        <View style={styles.exportBtnInner}>
+          {isDownloading ? (
+            <ActivityIndicator size="small" color={accent} style={styles.exportIcon} />
+          ) : (
+            <View style={styles.exportIcon}>
+              <Icon name={icon} size={18} color={accent} strokeWidth={2} />
+            </View>
+          )}
+          <View style={styles.exportBtnTextWrap}>
+            <Text
+              style={[
+                styles.exportBtnText,
+                { color: isError ? theme.colors.danger : theme.colors.text },
+              ]}
+            >
+              {label}
+            </Text>
+            <Text style={styles.exportBtnSub}>
+              .{format}
+            </Text>
+          </View>
+        </View>
+      </Pressable>
+      {state.filename && (
+        <Text style={styles.exportMeta} numberOfLines={1}>
+          <Text style={styles.exportMetaCheck}>✓ </Text>
+          {state.filename} · {formatBytes(state.bytes)}
+          {state.when && ` · ${timeAgo(state.when)}`}
+        </Text>
+      )}
+    </View>
+  );
 }
 
 function cleanName(name: string): string {
@@ -256,22 +470,43 @@ const styles = StyleSheet.create({
   error: { color: theme.colors.danger, fontFamily: theme.font.mono },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm } as any,
   searchWrap: { width: 220 },
+  exportGroup: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.spacing.sm } as any,
+  exportBtnWrap: { minWidth: 0 },
   exportBtn: {
     borderWidth: 1,
-    borderColor: theme.colors.border,
     borderRadius: theme.radius.sm,
     paddingHorizontal: theme.spacing.md,
     paddingVertical: theme.spacing.sm,
+    backgroundColor: theme.colors.panel,
+    transitionDuration: '120ms',
+  } as any,
+  exportBtnHover: {
+    // Color injected by the state-merged style object above so the hover
+    // hue matches the per-format brand color.
   },
-  exportBtnHover: { borderColor: theme.colors.accent },
-  exportBtnPress: { backgroundColor: theme.colors.bg },
+  exportBtnPress: { transform: [{ scale: 0.98 }] } as any,
+  exportBtnBusy: { opacity: 0.65 },
+  exportBtnInner: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm } as any,
+  exportIcon: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
+  exportBtnTextWrap: { flexDirection: 'row', alignItems: 'baseline', gap: 2 } as any,
   exportBtnText: {
-    color: theme.colors.textDim,
-    fontSize: 11,
-    textTransform: 'uppercase',
-    letterSpacing: 1,
+    fontSize: 13,
     fontWeight: '600',
   },
+  exportBtnSub: {
+    color: theme.colors.textDim,
+    fontSize: 11,
+    fontFamily: theme.font.mono,
+    fontWeight: '500',
+  },
+  exportMeta: {
+    color: theme.colors.textDim,
+    fontSize: 10,
+    fontFamily: theme.font.mono,
+    marginTop: 4,
+    maxWidth: 180,
+  },
+  exportMetaCheck: { color: theme.colors.success, fontWeight: '700' },
   input: {
     backgroundColor: theme.colors.inputBg,
     color: theme.colors.text,
