@@ -28,6 +28,16 @@ export const theme = {
     bannerBg:     'var(--color-banner-bg)',
     bannerText:   'var(--color-banner-text)',
     bannerCodeBg: 'var(--color-banner-code-bg)',
+    // Format-branded accents for the export buttons. Excel = Microsoft's
+    // green (the X glyph's color, near-universally recognized), CSV = a
+    // neutral blue (no formal brand, but distinguishes from "spreadsheet"
+    // without competing with the primary accent). Used as border + icon
+    // color only; button backgrounds stay on theme.colors.* so light/dark
+    // modes both render predictably.
+    excel:        'var(--color-excel)',
+    excelDim:     'var(--color-excel-dim)',
+    csv:          'var(--color-csv)',
+    csvDim:       'var(--color-csv-dim)',
   },
   spacing: {
     xs: 4,
@@ -75,6 +85,13 @@ const DARK: Palette = {
   bannerBg: '#3a1d1d',
   bannerText: '#fbbcbc',
   bannerCodeBg: '#1a0d0d',
+  // Excel's brand-green and a dim version for hover/press states. The dim
+  // variant is the same hue but desaturated so the button never strobes
+  // between bright green and pure white on hover.
+  excel: '#1d6f42',
+  excelDim: '#1a5c38',
+  csv: '#2563eb',
+  csvDim: '#1d4ed8',
 };
 
 const LIGHT: Palette = {
@@ -101,6 +118,12 @@ const LIGHT: Palette = {
   bannerBg: '#ffebe9',
   bannerText: '#82071e',
   bannerCodeBg: '#ffd8d3',
+  // Slightly darker variants for the light theme so the colored border +
+  // icon read crisply against the white panel without going neon.
+  excel: '#1a5c38',
+  excelDim: '#14472a',
+  csv: '#1d4ed8',
+  csvDim: '#1e40af',
 };
 
 export const palettes: Record<ThemeMode, Palette> = { dark: DARK, light: LIGHT };

@@ -184,6 +184,7 @@ function AppInner() {
           <ProjectsScreen
             onPick={(p) => navigate({ name: 'sessions', project: p })}
             onStats={(p) => navigate({ name: 'stats', project: p })}
+            notify={notify}
           />
         )}
 

@@ -64,7 +64,7 @@ def _repair_mojibake(text: str) -> str:
     return ftfy.fix_text(text)
 
 
-APP_VERSION = os.environ.get("VERSION", "0.12.0")
+APP_VERSION = os.environ.get("VERSION", "0.13.0")
 
 # App-level config (single global setting today: which usage-tracking mode
 # the UI foregrounds). Persisted next to the Claude data dir so it survives
@@ -132,6 +132,11 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Content-Disposition carries the export filename; without exposing it
+    # the browser fetch() hands back `null` and the frontend falls back to
+    # a generic name. Content-Length lets the UI show a real progress
+    # bar / file size without buffering the whole body.
+    expose_headers=["Content-Disposition", "Content-Length"],
 )
 
 
