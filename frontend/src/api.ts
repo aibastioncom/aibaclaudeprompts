@@ -129,6 +129,51 @@ export type CombinedSession = {
 export type TrackingMode = 'api' | 'subscription';
 export type Settings = { tracking_mode: TrackingMode };
 
+// "Generate report" config — matches ReportConfigBody in backend/app.py.
+// The sections dict maps section_key -> bool. The known keys (with their
+// "on by default" semantics on the server) are:
+//   session_overview, api_costs, subscription_costs,
+//   subscription_usage, cost_history, prompts, context
+// date_range: "all" | "7d" | "30d" | "custom". For "custom" the
+// from_date/to_date fields are required (YYYY-MM-DD, UTC, inclusive
+// at the day boundary). 0.14.0 dropped the xlsx/csv format selector
+// — the report is PDF-only now.
+// `theme`: "light" or "dark" for the generated PDF. The web UI is
+// dark by default; the PDF is light by default — where "light" is
+// the BRANDED theme: purple background, white text (per user spec).
+// The two are independent. The user can override per-request via
+// the "PDF theme" radio chip in the modal; for now the backend just
+// applies its own default (light / purple-branded) when this is
+// omitted.
+export type ReportConfig = {
+  projects: string[];
+  date_range: 'all' | '7d' | '30d' | 'custom';
+  from_date: string | null;
+  to_date: string | null;
+  sections: Record<string, boolean>;
+  theme?: 'light' | 'dark' | null;
+};
+
+export type ReportPreview = {
+  config: {
+    projects: string[];
+    date_range: string;
+    from_date: string | null;
+    to_date: string | null;
+    from_ts: number | null;
+    to_ts: number | null;
+    sections: Record<string, boolean>;
+  };
+  session_count: number;
+  project_count: number;
+  totals: {
+    api_cost: number | null;
+    subscription_cost: number | null;
+  };
+  // null = section was unchecked; number = rows that section would write.
+  section_counts: Record<string, number | null>;
+};
+
 export type UsageModel = {
   name: string;
   input: string;
@@ -273,4 +318,19 @@ export const api = {
   // header, so there's no JSON response to parse here (unlike `request`).
   exportSessionsExcelUrl: () => `${API_BASE}/export/sessions.xlsx`,
   exportSessionsCsvUrl: () => `${API_BASE}/export/sessions.csv`,
+
+  // "Generate report" feature. Preview returns the resolved config +
+  // per-section row counts + a total-spend snapshot so the user can
+  // confirm what they're about to download. Generate is a PDF file
+  // download (handled directly by fetch+blob in the modal — the
+  // returned Response's Content-Disposition carries the filename).
+  // The single-session variant is the one-click PDF used by the
+  // Sessions-screen row button and the Session-Detail header button.
+  reportPreview: (config: ReportConfig) =>
+    request<ReportPreview>('/report/preview', {
+      method: 'POST',
+      body: JSON.stringify(config),
+    }),
+  reportSessionUrl: (sessionId: string) =>
+    `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/report`,
 };

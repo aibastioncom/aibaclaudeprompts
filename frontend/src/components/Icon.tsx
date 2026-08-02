@@ -20,7 +20,10 @@ export type IconName =
   | 'csv'
   | 'check'
   | 'x'
-  | 'refresh';
+  | 'refresh'
+  | 'report'
+  | 'cog'
+  | 'file';
 
 // Each entry is the inner SVG markup for a 24x24 viewBox. The outer
 // <svg> tag is added by the encoder so the stroke attributes can be
@@ -47,6 +50,27 @@ const PATHS: Record<IconName, string> = {
     '<polyline points="3,21 3,16 8,16" stroke-linecap="round" stroke-linejoin="round"/>' +
     '<path d="M3 12a9 9 0 0 1 15-6.7L21 8" stroke-linecap="round" stroke-linejoin="round"/>' +
     '<polyline points="21,3 21,8 16,8" stroke-linecap="round" stroke-linejoin="round"/>',
+  // Document with chart bars — the "report" button. Drawn as a page
+  // outline with three ascending vertical bars to read as "analyzed
+  // document" rather than the plain "spreadsheet" icon (which the
+  // existing Excel/CSV exports already own).
+  report:
+    '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" stroke-linejoin="round"/>' +
+    '<path d="M14 3v6h6" stroke-linejoin="round"/>' +
+    '<path d="M8 16v-2" stroke-linecap="round"/>' +
+    '<path d="M12 16v-4" stroke-linecap="round"/>' +
+    '<path d="M16 16v-6" stroke-linecap="round"/>',
+  // Gear / cog — used for the "configure report" affordance (open the
+  // modal). Standard 8-tooth silhouette in 24x24.
+  cog:
+    '<circle cx="12" cy="12" r="3"/>' +
+    '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  // Generic file — used as the row bullet inside the report config's
+  // section list. Keeps the visual vocabulary consistent with the
+  // existing icon family.
+  file:
+    '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" stroke-linejoin="round"/>' +
+    '<path d="M14 3v6h6" stroke-linejoin="round"/>',
 };
 
 type Props = {

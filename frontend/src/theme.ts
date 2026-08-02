@@ -143,6 +143,38 @@ export function applyTheme(mode: ThemeMode): void {
   (root.style as any).colorScheme = mode;
 }
 
+// Theme persistence key. Kept short and namespaced under the
+// app's own key so a future tenanting concern (e.g. multiple
+// backends on the same domain) doesn't conflict.
+const THEME_STORAGE_KEY = 'aibaclaudeprompts:themeMode';
+
 export function loadThemeMode(): ThemeMode {
-  return 'dark';
+  // Default to LIGHT — the main page (web UI) defaults to light
+  // per user spec (overrides the original dark default). The
+  // choice persists in localStorage; the toggle in the top-right
+  // header switches to dark. Web-only; falls back to 'light' when
+  // localStorage isn't available (SSR, privacy-mode).
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return 'light';
+  }
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'dark' || stored === 'light') return stored;
+  } catch {
+    // localStorage can throw in some sandboxed contexts; fall
+    // through to the default rather than breaking startup.
+  }
+  return 'light';
+}
+
+export function saveThemeMode(mode: ThemeMode): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, mode);
+  } catch {
+    // Same swallowing rationale as loadThemeMode — a storage
+    // failure shouldn't break the toggle UX.
+  }
 }

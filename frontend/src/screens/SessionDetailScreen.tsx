@@ -14,6 +14,7 @@ import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { Stat, StatRow } from '../components/Stat';
 import { FilePathLink } from '../components/FileContentModal';
+import { ReportButton } from '../components/ReportButton';
 import {
   api,
   CombinedSession,
@@ -100,28 +101,36 @@ export function SessionDetailScreen({ session, notify }: Props) {
         subtitle={session.session_id}
         right={
           <View style={styles.metaRight}>
-            <MetaPill label="prompts" value={combined ? String(combined.prompts.length) : '…'} />
-            <MetaPill
-              label="spend"
-              value={hasSpend ? `$${spend.toFixed(4)}` : '…'}
-              tone={hasSpend && spend > 0 ? 'accent' : 'dim'}
+            <ReportButton
+              sessionId={session.session_id}
+              size="md"
+              label="Generate report"
+              notify={notify}
             />
-            {usageInfo?.week_percent != null && (
+            <View style={styles.metaPillsRow}>
+              <MetaPill label="prompts" value={combined ? String(combined.prompts.length) : '…'} />
               <MetaPill
-                label="week"
-                value={`${usageInfo.week_percent}%`}
-                tone="accent"
+                label="spend"
+                value={hasSpend ? `$${spend.toFixed(4)}` : '…'}
+                tone={hasSpend && spend > 0 ? 'accent' : 'dim'}
               />
-            )}
-            <MetaPill
-              label="context"
-              value={
-                combined?.context
-                  ? `${combined.context.used}/${combined.context.total} (${combined.context.percent}%)`
-                  : '—'
-              }
-              tone={combined?.context ? 'accent' : 'dim'}
-            />
+              {usageInfo?.week_percent != null && (
+                <MetaPill
+                  label="week"
+                  value={`${usageInfo.week_percent}%`}
+                  tone="accent"
+                />
+              )}
+              <MetaPill
+                label="context"
+                value={
+                  combined?.context
+                    ? `${combined.context.used}/${combined.context.total} (${combined.context.percent}%)`
+                    : '—'
+                }
+                tone={combined?.context ? 'accent' : 'dim'}
+              />
+            </View>
           </View>
         }
       >
@@ -1693,9 +1702,17 @@ function fmtMtime(t: number): string {
 const styles = StyleSheet.create({
   metaRight: {
     flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+  } as any,
+  // Pills row sits below the Generate-report button on the cover
+  // card so the cover card's right side doesn't blow out vertically
+  // when both the report button and the meta pills are present.
+  metaPillsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: theme.spacing.sm,
     flexWrap: 'wrap',
-    justifyContent: 'flex-end',
   } as any,
 
   pill: {
