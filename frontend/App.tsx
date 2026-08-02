@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { Linking, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
 
-import { applyTheme, loadThemeMode, theme, ThemeMode } from './src/theme';
+import { applyTheme, loadThemeMode, saveThemeMode, theme, ThemeMode } from './src/theme';
 import { Header } from './src/components/Header';
 import { Toast, ToastKind, ToastState } from './src/components/Toast';
 import { Button } from './src/components/Button';
@@ -51,7 +51,12 @@ function AppInner() {
   }, []);
 
   const toggleTheme = useCallback(
-    () => setThemeMode((m) => (m === 'dark' ? 'light' : 'dark')),
+    () =>
+      setThemeMode((m) => {
+        const next = m === 'dark' ? 'light' : 'dark';
+        saveThemeMode(next);
+        return next;
+      }),
     [],
   );
 
@@ -196,6 +201,7 @@ function AppInner() {
             onPick={(s) =>
               navigate({ name: 'detail', project: view.project, session: s })
             }
+            notify={notify}
           />
         )}
 

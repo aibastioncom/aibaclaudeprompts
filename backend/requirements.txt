@@ -4,3 +4,8 @@ pydantic>=2.5
 ftfy>=6.2
 mcp>=1.28
 openpyxl>=3.1
+# "Generate report" PDF pipeline. reportlab draws tables + paragraphs
+# onto an A4 page; Pillow is a transitive dep (reportlab uses PIL for
+# image handling) so it has to be listed explicitly.
+reportlab>=5.0
+Pillow>=10.0

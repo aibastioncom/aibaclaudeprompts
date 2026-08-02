@@ -13,6 +13,7 @@ import {
 import { theme } from '../theme';
 import { Card } from '../components/Card';
 import { Icon, type IconName } from '../components/Icon';
+import { ReportConfigModal } from '../components/ReportConfigModal';
 import { ToastKind } from '../components/Toast';
 import { api, Project } from '../api';
 
@@ -63,6 +64,12 @@ export function ProjectsScreen({ onPick, onStats, notify }: Props) {
     xlsx: emptyExportState(),
     csv: emptyExportState(),
   });
+  // "Generate report" modal — opens from the header button, closes on
+  // success or dismiss. Lives on ProjectsScreen (not the modal) so the
+  // "last report" metadata line can share the same tick-driven
+  // relative-time render path as the existing Excel/CSV buttons.
+  const [reportOpen, setReportOpen] = useState(false);
+  const [lastReport, setLastReport] = useState<ExportState>(emptyExportState());
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -136,6 +143,30 @@ export function ProjectsScreen({ onPick, onStats, notify }: Props) {
               />
             </View>
             <View style={styles.exportGroup}>
+              <Pressable
+                onPress={() => setReportOpen(true)}
+                style={({ hovered, pressed }: any) => [
+                  styles.reportBtn,
+                  hovered && styles.reportBtnHover,
+                  pressed && styles.reportBtnPress,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Generate report"
+                accessibilityHint="Open the report configuration dialog (PDF output)"
+              >
+                <View style={styles.reportBtnInner}>
+                  <Icon
+                    name="report"
+                    size={18}
+                    color={theme.colors.accent}
+                    strokeWidth={2}
+                  />
+                  <View style={styles.exportBtnTextWrap}>
+                    <Text style={styles.reportBtnText}>Generate report</Text>
+                    <Text style={styles.exportBtnSub}>.pdf</Text>
+                  </View>
+                </View>
+              </Pressable>
               <ExportButton
                 format="xlsx"
                 icon="spreadsheet"
@@ -277,6 +308,27 @@ export function ProjectsScreen({ onPick, onStats, notify }: Props) {
           />
         )}
       </Card>
+      <ReportConfigModal
+        visible={reportOpen}
+        projects={projects ?? []}
+        notify={notify}
+        onDownloaded={(info) => setLastReport({
+          status: 'done',
+          filename: info.filename,
+          bytes: info.bytes,
+          when: info.when,
+        })}
+        onClose={() => setReportOpen(false)}
+      />
+      {lastReport.filename && (
+        <View style={styles.lastReportMeta}>
+          <Text style={styles.lastReportCheck}>✓ </Text>
+          <Text style={styles.lastReportText}>
+            Last report: {lastReport.filename} · {formatBytes(lastReport.bytes)}
+            {lastReport.when && ` · ${timeAgo(lastReport.when)}`}
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -507,6 +559,49 @@ const styles = StyleSheet.create({
     maxWidth: 180,
   },
   exportMetaCheck: { color: theme.colors.success, fontWeight: '700' },
+  // "Generate report" button — sits alongside the Excel/CSV exports in
+  // the header but uses a different affordance (no download, opens a
+  // config modal) so the border + icon color signal "this one is
+  // different". Same dimensions + hover behavior as the export
+  // buttons so the header row doesn't jump when the cursor crosses.
+  reportBtn: {
+    borderWidth: 1,
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+    backgroundColor: theme.colors.panel,
+    borderColor: theme.colors.accent,
+    transitionDuration: '120ms',
+  } as any,
+  reportBtnHover: { backgroundColor: theme.colors.accentDim },
+  reportBtnPress: { transform: [{ scale: 0.98 }] } as any,
+  reportBtnInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+  } as any,
+  reportBtnText: {
+    color: theme.colors.text,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  // "Last report" line — sits below the Card, not below the button
+  // itself, so the header row's buttons stay horizontally aligned even
+  // when the report button has its meta line and the export buttons
+  // have theirs (each below their own button). A single status line at
+  // the bottom of the page avoids stacking 3 separate meta lines.
+  lastReportMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: theme.spacing.lg,
+    paddingTop: theme.spacing.sm,
+  } as any,
+  lastReportCheck: { color: theme.colors.success, fontWeight: '700' },
+  lastReportText: {
+    color: theme.colors.textDim,
+    fontSize: 11,
+    fontFamily: theme.font.mono,
+  },
   input: {
     backgroundColor: theme.colors.inputBg,
     color: theme.colors.text,

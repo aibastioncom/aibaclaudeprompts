@@ -10,19 +10,29 @@ import {
 } from 'react-native';
 import { theme } from '../theme';
 import { Card } from '../components/Card';
+import { Icon } from '../components/Icon';
+import { ReportConfigModal } from '../components/ReportConfigModal';
+import { ToastKind } from '../components/Toast';
 import { api, Project, Session } from '../api';
 import { copyToClipboard } from '../clipboard';
 
 type Props = {
   project: Project;
   onPick: (session: Session) => void;
+  notify: (kind: ToastKind, text: string) => void;
 };
 
-export function SessionsScreen({ project, onPick }: Props) {
+export function SessionsScreen({ project, onPick, notify }: Props) {
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  // "Generate report" modal — opens from the header button, pre-scoped
+  // to the current project so the user gets a project-wide PDF without
+  // the per-row button that was removed in 0.14.x (one button per
+  // row made the list too cluttered once the per-session ReportButton
+  // turned out to be a duplicate of the project-wide action).
+  const [reportOpen, setReportOpen] = useState(false);
 
   useEffect(() => {
     setSessions(null);
@@ -123,6 +133,27 @@ export function SessionsScreen({ project, onPick }: Props) {
         }
         right={
           <View style={styles.headerRight}>
+            <Pressable
+              onPress={() => setReportOpen(true)}
+              style={({ hovered, pressed }: any) => [
+                styles.reportBtn,
+                hovered && styles.reportBtnHover,
+                pressed && styles.reportBtnPress,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Generate report"
+              accessibilityHint="Open the report configuration dialog (PDF output, scoped to this project)"
+            >
+              <View style={styles.reportBtnInner}>
+                <Icon
+                  name="report"
+                  size={16}
+                  color={theme.colors.accent}
+                  strokeWidth={2}
+                />
+                <Text style={styles.reportBtnText}>Generate report</Text>
+              </View>
+            </Pressable>
             {summary && summary.anyCount > 0 && (
               <View
                 style={[styles.costBox, summary.totalSum > 0 && styles.costBoxActive]}
@@ -290,6 +321,20 @@ export function SessionsScreen({ project, onPick }: Props) {
           />
         )}
       </Card>
+      <ReportConfigModal
+        visible={reportOpen}
+        // Pass just this project — the modal's defaultConfig
+        // detects the single-project case and pre-scopes the
+        // selection to it (the user can still widen via the
+        // "Select all" toggle in the modal if they want).
+        projects={[project]}
+        notify={notify}
+        onDownloaded={() => {
+          // No-op: the modal's own success toast is enough — the
+          // "last report" line is the Projects screen's concern.
+        }}
+        onClose={() => setReportOpen(false)}
+      />
     </View>
   );
 }
@@ -306,6 +351,35 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: theme.spacing.md,
   } as any,
+  // "Generate report" button — teal-bordered, matches the same
+  // visual vocabulary as the Projects screen's button. Slightly
+  // smaller padding than the Projects screen's version because
+  // this header is taller (cost box + filter input compete for
+  // vertical space) so the button needs to read as a compact
+  // affordance rather than a primary action.
+  reportBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: theme.colors.accent,
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+    backgroundColor: 'transparent',
+  } as any,
+  reportBtnHover: { backgroundColor: theme.colors.accentDim },
+  reportBtnPress: { transform: [{ scale: 0.98 }] } as any,
+  reportBtnInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  } as any,
+  reportBtnText: {
+    color: theme.colors.accent,
+    fontSize: 12,
+    fontWeight: '600',
+  },
   input: {
     backgroundColor: theme.colors.inputBg,
     color: theme.colors.text,

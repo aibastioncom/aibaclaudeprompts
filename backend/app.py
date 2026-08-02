@@ -42,6 +42,17 @@ from mcp.server.fastmcp import FastMCP
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 import claude_find_sesion_id as finder
 import claude_project_stats as stats_mod
@@ -64,7 +75,7 @@ def _repair_mojibake(text: str) -> str:
     return ftfy.fix_text(text)
 
 
-APP_VERSION = os.environ.get("VERSION", "0.13.0")
+APP_VERSION = os.environ.get("VERSION", "0.14.0")
 
 # App-level config (single global setting today: which usage-tracking mode
 # the UI foregrounds). Persisted next to the Claude data dir so it survives
@@ -588,6 +599,39 @@ class SettingsBody(BaseModel):
     tracking_mode: str
 
 
+# ── report ─────────────────────────────────────────────────────────────────
+# Body for the user-configurable "Generate report" feature in the Projects
+# screen. Every field is optional with a sensible default so the
+# client-side UI can POST the bare minimum (a project list) and rely on
+# the backend to fill in "all sections, all-time, default format" — the
+# preview endpoint echoes the resolved config back so the user can confirm
+# what's about to download.
+class ReportConfigBody(BaseModel):
+    # Empty list = every project (the modal's "All projects" toggle).
+    # Otherwise a list of project display names (the raw
+    # `finder.project_display_name(p)` value, since that's what the
+    # Projects screen already shows the user).
+    projects: list[str] = []
+    # Date-range filter on session .jsonl mtime. "all" = no filter;
+    # "7d" / "30d" = last N days; "custom" requires from/to as ISO
+    # date strings (YYYY-MM-DD, inclusive at the day boundary, server
+    # local time isn't a concern because we treat them as naive
+    # UTC-stamped instants at 00:00:00). Anything else is rejected.
+    date_range: str = "all"
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+    # Sections to include. Each is a boolean; missing = True. The names
+    # are the keys the UI checks in its config modal — keep the snake_case
+    # stable so renaming would be a coordinated frontend+backend change.
+    sections: dict = {}
+    # PDF visual theme: "light" (default) or "dark". The web UI is
+    # dark by default; the generated PDF is light by default because
+    # a print-friendly white background looks better on paper and in
+    # email clients. The two defaults are independent — UI = dark,
+    # PDF = light.
+    theme: Optional[str] = None
+
+
 # ---------------------------------------------------------------------------
 # routes
 # ---------------------------------------------------------------------------
@@ -851,6 +895,1140 @@ def project_stats(project_name: str) -> dict:
     # the /projects list stays fast — see claude_project_stats.
     project = _project_by_name(project_name)
     return stats_mod.compute_project_stats(project)
+
+
+# ── report (PDF, configurable) ────────────────────────────────────────────
+# User-facing "Generate report" feature. Three entry points share the
+# same builder and section list:
+#   - "Generate report" in the Projects screen header
+#   - "PDF" button in each row of the Sessions screen
+#   - "Generate report" at the top of the Session Detail screen
+# The first opens the full config modal (scope, date range, sections);
+# the last two pre-scope the report to the current session so the user
+# gets a one-click download of "this session as a PDF". All three
+# return a single .pdf file with the standard
+# `Content-Disposition: attachment; filename="aibastion_report_<UTC>.pdf"`
+# contract — the same CORS `expose_headers` already configured on
+# the app's CORSMiddleware exposes that header to the browser, so
+# the download saves with the right filename.
+
+# Canonical section list — drives both the per-section builders and
+# the UI's modal checkboxes. Adding a new section = adding a builder
+# here + extending _REPORT_SECTIONS + adding a checkbox in
+# frontend/src/components/ReportConfigModal.tsx. Coordinated change
+# on both sides; no partial states.
+_REPORT_SECTION_KEYS = (
+    "session_overview",
+    "api_costs",
+    "subscription_costs",
+    "subscription_usage",
+    "cost_history",
+    "prompts",
+    "context",
+)
+# Default short customer PDF: ONLY the session_overview section.
+# Every other section is opt-in (the modal's section checkboxes let
+# the user re-enable them for a more detailed report). This keeps
+# the default PDF as a one-page summary — just the cover stats +
+# a session table — per the user spec ("very short summary for
+# customer"). The "uncheck some / check more" UX is the way to opt
+# back into the detail-heavy sections.
+_REPORT_SECTION_DEFAULTS = {k: False for k in _REPORT_SECTION_KEYS}
+_REPORT_SECTION_DEFAULTS["session_overview"] = True
+
+
+def _resolve_report_sections(body_sections: dict) -> dict:
+    """Merge the request's section flags onto the defaults. Unknown keys
+    in the body are silently dropped so a future frontend can opt into
+    new sections without breaking an older backend."""
+    merged = dict(_REPORT_SECTION_DEFAULTS)
+    for k, v in (body_sections or {}).items():
+        if k in merged:
+            merged[k] = bool(v)
+    return merged
+
+
+def _resolve_report_date_range(
+    date_range: str, from_date: Optional[str], to_date: Optional[str]
+) -> tuple[Optional[float], Optional[float]]:
+    """Translate the modal's date_range string into (from_ts, to_ts)
+    epoch seconds, both inclusive. Returns (None, None) for "all" so
+    the caller skips the mtime filter. Raises HTTPException(400) on
+    unknown values or a custom range missing a from/to, so the user
+    gets a useful error rather than a silent "empty report" download.
+    """
+    from datetime import datetime, timezone, timedelta
+
+    if date_range == "all":
+        return (None, None)
+    if date_range in ("7d", "30d"):
+        days = 7 if date_range == "7d" else 30
+        now = datetime.now(timezone.utc)
+        start = now - timedelta(days=days)
+        return (start.timestamp(), now.timestamp())
+    if date_range == "custom":
+        if not from_date or not to_date:
+            raise HTTPException(
+                status_code=400,
+                detail="date_range='custom' requires both from_date and to_date",
+            )
+        try:
+            f = datetime.strptime(from_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            t = datetime.strptime(to_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"from_date/to_date must be YYYY-MM-DD: {exc}",
+            ) from exc
+        # Inclusive end-of-day so a "2025-01-01 → 2025-01-01" range
+        # still picks up sessions modified any time on Jan 1.
+        t_end = t.replace(hour=23, minute=59, second=59, microsecond=999000)
+        return (f.timestamp(), t_end.timestamp())
+    raise HTTPException(
+        status_code=400,
+        detail=f"Unknown date_range: {date_range!r}. Use 'all', '7d', '30d', or 'custom'.",
+    )
+
+
+def _select_report_projects(project_names: list[str]) -> list:
+    """Resolve the project list from the request body. Empty list =
+    every project. Otherwise: look up each name (display-name match)
+    and return them in filesystem order, raising 400 if any name is
+    unknown so the user doesn't silently get an empty report."""
+    all_projects = finder.get_projects()
+    if not project_names:
+        return all_projects
+    by_display = {finder.project_display_name(p): p for p in all_projects}
+    out = []
+    missing = []
+    for name in project_names:
+        if name in by_display:
+            out.append(by_display[name])
+        else:
+            missing.append(name)
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown project(s): {missing}. Available: {sorted(by_display)}",
+        )
+    return out
+
+
+def _collect_report_sessions(
+    project_names: list[str],
+    date_range: str,
+    from_date: Optional[str],
+    to_date: Optional[str],
+    sections: dict,
+):
+    """Walk every selected project's sessions, filter by mtime, enrich
+    once, and return a list shaped for the report writers.
+
+    Returns a tuple of (project_paths, session_dicts, sections_resolved,
+    from_ts, to_ts). session_dicts already have cost/usage/overview
+    fields populated by _enrich_session, so the per-section builders
+    don't need to re-walk the .jsonl.
+
+    Sort order: cost DESCENDING (most expensive first) so the PDF
+    puts the highest-spend sessions at the top of the table —
+    matches the user's spec ("sort sessions by cost, most expensive
+    to less expensive"). Sessions with no recorded cost (cost is
+    None) sort to the bottom rather than mixing in with the priced
+    rows. Tiebreaker: project name + session id so the order is
+    stable across runs."""
+    from_ts, to_ts = _resolve_report_date_range(date_range, from_date, to_date)
+    sections_resolved = _resolve_report_sections(sections)
+    projects = _select_report_projects(project_names)
+    out_sessions = []
+    for project in projects:
+        for s in finder.get_sessions(project):
+            _enrich_session(s)
+            mtime = s.get("mtime") or 0.0
+            if from_ts is not None and mtime < from_ts:
+                continue
+            if to_ts is not None and mtime > to_ts:
+                continue
+            out_sessions.append((project, s))
+    # Sort by cost descending. None means "no /cost capture saved for
+    # this session" — push those to the end. Tuple key: (-cost or
+    # 0, project_name, session_id) gives us cost-desc with a stable
+    # secondary sort so equal-cost rows stay in alphabetical order
+    # across runs.
+    out_sessions.sort(
+        key=lambda ps: (
+            -(ps[1].get("cost") or 0.0),
+            finder.project_display_name(ps[0]) or "",
+            ps[1].get("session_id") or "",
+        )
+    )
+    return projects, out_sessions, sections_resolved, from_ts, to_ts
+
+
+def _collect_report_sessions_for_session(session_id: str, sections: dict):
+    """Single-session variant of _collect_report_sessions. Resolves the
+    session by id, looks up its project, runs the same enrichment
+    once, and returns the same shape (projects, sessions, sections,
+    from_ts, to_ts) so the PDF builder is identical for both entry
+    points. date_range is fixed to "all" because the single-session
+    use-case doesn't expose a date filter in the UI (the session is
+    what it is)."""
+    from datetime import timezone
+
+    sections_resolved = _resolve_report_sections(sections)
+    session = _session_by_id(session_id)
+    _enrich_session(session)
+    project = Path(session["file"]).parent
+    # The session's project isn't a finder.Project — it's a raw
+    # directory. Build a minimal stand-in that satisfies the builders'
+    # only consumer of `project` (finder.project_display_name), which
+    # just returns the dirname. Constructing a fake project keeps the
+    # PDF builder's signature unchanged.
+    class _P:
+        def __init__(self, path):
+            self.name = path.name
+
+    proj_obj = _P(project)
+    return [proj_obj], [(proj_obj, session)], sections_resolved, None, None
+
+
+# ── section data builders ─────────────────────────────────────────────────
+# Each builder returns a list of "rows" whose shape depends on the
+# section — most are tabular (for PDF tables), but a couple return
+# free-form dicts (prompts, context) that the PDF builder renders as
+# cards. Keys MUST match _REPORT_SECTION_KEYS; _REPORT_SECTIONS below
+# maps each key to its (title, builder, renderer) tuple.
+
+def _section_session_overview(sessions_with_projects):
+    """Compact per-session overview for the customer-summary PDF.
+    5 columns: project, session name, modified (date only),
+    API cost, subscription cost. Two cost columns so the reader
+    can see both modes at a glance — the user spec asked for
+    both "api costs and subscription costs" to be visible.
+
+    - `cost` = consolidated API $ (delta-within-segment,
+      full-after-reset, matches the UI's session row).
+    - `usage.total_cost` = subscription-mode notional $ from the
+      latest /usage capture (same accounting the UI shows).
+    - No prompt count, no staleness flags, no /usage indicators —
+      the "just the basics" the user asked for."""
+    from datetime import datetime, timezone
+
+    rows = []
+    for project, s in sessions_with_projects:
+        mtime = s.get("mtime") or 0.0
+        # Date only (no time) — the customer doesn't need hour-level
+        # precision, and date-only keeps each row shorter so more
+        # sessions fit per page.
+        modified = (
+            datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%d")
+            if mtime
+            else "—"
+        )
+        # API $ — consolidated total.
+        cost = s.get("cost")
+        api_str = f"${cost:.4f}" if cost is not None else "—"
+        # Subscription $ — notional from the latest /usage sidecar.
+        usage = s.get("usage") or {}
+        sub_cost = usage.get("total_cost")
+        sub_str = f"${sub_cost:.4f}" if sub_cost is not None else "—"
+        rows.append(
+            [
+                finder.project_display_name(project),
+                s.get("session_name") or "—",
+                modified,
+                api_str,
+                sub_str,
+            ]
+        )
+    return rows
+
+
+def _section_api_costs(sessions_with_projects):
+    """3-column compact shape, used when the report includes the
+    dedicated API costs section. Kept in the builder registry so
+    the user can re-enable it from the modal's section list (the
+    default PDF is the minimal "session overview only" — this is
+    here for the "I want more detail" toggle)."""
+    rows = []
+    for project, s in sessions_with_projects:
+        cost = s.get("cost")
+        rows.append(
+            [
+                finder.project_display_name(project),
+                s.get("session_name") or "—",
+                f"${cost:.4f}" if cost is not None else "—",
+            ]
+        )
+    return rows
+
+
+def _section_subscription_costs(sessions_with_projects):
+    """3-column compact shape, scoped to the subscription $ signal.
+    Kept in the builder registry for the same opt-in reason as
+    _section_api_costs."""
+    rows = []
+    for project, s in sessions_with_projects:
+        usage = s.get("usage") or {}
+        tc = usage.get("total_cost")
+        rows.append(
+            [
+                finder.project_display_name(project),
+                s.get("session_name") or "—",
+                f"${tc:.4f}" if tc is not None else "—",
+            ]
+        )
+    return rows
+
+
+def _section_subscription_usage(sessions_with_projects):
+    # Same data as subscription_costs. Kept for the same opt-in
+    # reason; the default PDF excludes it.
+    return _section_subscription_costs(sessions_with_projects)
+
+
+def _section_cost_history(sessions_with_projects):
+    """One row per cost capture across every session. Sortable by
+    session then capture mtime so the reader can read each session's
+    history as a block."""
+    from datetime import datetime, timezone
+
+    rows = []
+    for project, s in sessions_with_projects:
+        for path in cost_mod.list_saved_cost_files(s):
+            total = combined_mod.parse_total_from_cost_file(path)
+            mtime = path.stat().st_mtime
+            rows.append(
+                [
+                    finder.project_display_name(project),
+                    s.get("session_name") or "—",
+                    s.get("session_id"),
+                    path.name,
+                    datetime.fromtimestamp(mtime, tz=timezone.utc).strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                    f"${total:.4f}" if total is not None else "—",
+                ]
+            )
+    rows.sort(key=lambda r: (r[0] or "", r[2] or "", r[4] or ""))
+    return rows
+
+
+def _section_prompts(sessions_with_projects):
+    """Returns a list of (project_display, session_name, prompts_list)
+    tuples rather than a flat row list — the PDF renderer treats the
+    prompt list as a single multi-line cell per session so the
+    full text stays readable (a row-per-prompt table would put
+    huge walls of text next to tiny metadata columns)."""
+    from claude_find_sesion_id import extract_user_prompts
+
+    out = []
+    for project, s in sessions_with_projects:
+        session_file = Path(s["file"])
+        try:
+            prompts = extract_user_prompts(session_file)
+        except (OSError, ValueError):
+            prompts = []
+        out.append(
+            (
+                finder.project_display_name(project),
+                s.get("session_name") or "—",
+                s.get("session_id"),
+                prompts,
+            )
+        )
+    return out
+
+
+def _section_context(sessions_with_projects):
+    """Latest /context capture per session. Parsed from the same
+    sidecar file the SessionDetailScreen reads."""
+    from datetime import datetime, timezone
+
+    out = []
+    for project, s in sessions_with_projects:
+        session_file = Path(s["file"])
+        latest = combined_mod._find_latest_sidecar(session_file, "context")
+        if latest is None:
+            out.append(
+                (
+                    finder.project_display_name(project),
+                    s.get("session_name") or "—",
+                    s.get("session_id"),
+                    None,
+                    None,
+                    None,
+                )
+            )
+            continue
+        usage = combined_mod.parse_usage_from_context_file(latest)
+        mtime = latest.stat().st_mtime
+        out.append(
+            (
+                finder.project_display_name(project),
+                s.get("session_name") or "—",
+                s.get("session_id"),
+                latest.name,
+                datetime.fromtimestamp(mtime, tz=timezone.utc).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                usage,
+            )
+        )
+    return out
+
+
+# Section → (title, headers, builder, kind). `kind` is "table" (default)
+# or "prompts" / "context" (special renderers that handle large free-form
+# text per row). Keys MUST match _REPORT_SECTION_KEYS. The default
+# short customer PDF only includes the session_overview section;
+# the other sections are kept in the registry so the user can opt
+# back in via the modal's section list (e.g. "I want a more
+# detailed report with cost history").
+_REPORT_SECTIONS = {
+    "session_overview": (
+        # 5 columns: project, session name, modified (date),
+        # API cost, subscription cost. Two cost columns so the
+        # reader sees both modes at a glance — the user spec
+        # asked for both "api costs and subscription costs" to
+        # be visible without flipping between sections.
+        "Sessions",
+        [
+            "Project",
+            "Session",
+            "Modified",
+            "API $",
+            "Subscription $",
+        ],
+        _section_session_overview,
+        "table",
+    ),
+    "api_costs": (
+        "API costs",
+        [
+            "Project",
+            "Session",
+            "Cost",
+        ],
+        _section_api_costs,
+        "table",
+    ),
+    "subscription_costs": (
+        "Subscription costs",
+        [
+            "Project",
+            "Session",
+            "Notional $",
+        ],
+        _section_subscription_costs,
+        "table",
+    ),
+    "subscription_usage": (
+        "Subscription usage",
+        [
+            "Project",
+            "Session",
+            "Notional $",
+        ],
+        _section_subscription_usage,
+        "table",
+    ),
+    "cost_history": (
+        "Cost history",
+        [
+            "Project",
+            "Session",
+            "Sidecar",
+            "Captured",
+            "Raw $",
+        ],
+        _section_cost_history,
+        "table",
+    ),
+    "prompts": (
+        "Prompts",
+        None,
+        _section_prompts,
+        "prompts",
+    ),
+    "context": (
+        "Context window",
+        None,
+        _section_context,
+        "context",
+    ),
+}
+
+
+def _report_filename() -> str:
+    """Distinct prefix from the "sessions" export so a user with both
+    kinds of file in their Downloads can tell them apart at a glance.
+    Always .pdf — the report is PDF-only."""
+    from datetime import datetime, timezone
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return f"aibastion_report_{stamp}.pdf"
+
+
+# Color palettes for the PDF. The default is the "short customer
+# summary" theme: white background, black body text, with the
+# app's brand purple (#7c5cff) used sparingly for the title +
+# section headings so the report reads as branded without being
+# visually heavy. The "dark" theme is the original dark gray PDF
+# kept for callers who still want it. Hex values are inlined (not
+# theme vars) because reportlab's color parser doesn't understand
+# `var(--color-…)`.
+_REPORT_PALETTES = {
+    # SHORT CUSTOMER SUMMARY (default). White page, black text, purple
+    # used only for the title and section headings. Maximally
+    # print/email friendly — looks like a plain Word doc with a
+    # colored title bar.
+    "light": {
+        "page_bg": colors.HexColor("#ffffff"),      # white page
+        "panel": colors.HexColor("#ffffff"),         # white table rows (no tint)
+        "panel_alt": colors.HexColor("#f6f6f8"),     # very subtle gray for alt rows
+        "primary": colors.HexColor("#7c5cff"),       # brand purple — title + headings
+        "primary_dim": colors.HexColor("#f0eaff"),   # very light purple — table header tint
+        "accent": colors.HexColor("#7c5cff"),        # brand purple (alias)
+        "border": colors.HexColor("#d0d0d6"),       # light gray border
+        "text": colors.HexColor("#1a1a1a"),         # near-black body text
+        "text_dim": colors.HexColor("#6a6a72"),     # dim gray for sub-text
+        "success": colors.HexColor("#1f883d"),
+        "warning": colors.HexColor("#9a6700"),
+        "danger": colors.HexColor("#cf222e"),
+    },
+    # ORIGINAL DARK. Dark gray background, light text — kept for
+    # callers who want the more conventional look. Uses the same
+    # purple primary as the light theme so a PDF opened next to
+    # the UI still feels like the same product.
+    "dark": {
+        "primary": colors.HexColor("#7c5cff"),      # theme.colors.accent (purple)
+        "primary_dim": colors.HexColor("#2a2255"),   # theme.colors.accentDim (dark)
+        "accent": colors.HexColor("#7c5cff"),        # theme.colors.accent (purple)
+        "text": colors.HexColor("#e6edf3"),          # theme.colors.text (dark)
+        "text_dim": colors.HexColor("#8b949e"),      # theme.colors.textDim (dark)
+        "border": colors.HexColor("#2a313c"),        # theme.colors.border (dark)
+        "panel": colors.HexColor("#161b22"),         # theme.colors.panel (dark)
+        "panel_alt": colors.HexColor("#1c232c"),     # theme.colors.panelAlt (dark)
+        "page_bg": colors.HexColor("#0e1116"),        # theme.colors.bg (dark)
+        "success": colors.HexColor("#3fb950"),
+        "warning": colors.HexColor("#d29922"),
+        "danger": colors.HexColor("#f85149"),
+    },
+}
+# "light" (short customer summary — white/black/purple) or
+# "dark" (original dark gray). The web UI defaults to light; the
+# PDF also defaults to "light" (per user spec — "very short
+# summary for customer").
+_REPORT_DEFAULT_THEME = "light"
+
+
+def _report_styles(palette: dict):
+    """Build reportlab ParagraphStyles keyed off the same visual
+    vocabulary the rest of the app uses. Returns a fresh dict every
+    call so callers can mutate without affecting other requests.
+    `palette` is one of the dicts in _REPORT_PALETTES (light/dark).
+
+    Sizing note: the default short customer PDF is meant to be a
+    SINGLE-PAGE summary. Fonts + line height are intentionally
+    compact (smaller than the previous 9pt body / 14pt section
+    heading) so more sessions fit on one page. If the report grows
+    past one page (e.g. 30+ sessions with the section list
+    expanded), the body sections are still readable at this size on
+    a printed page."""
+    base = getSampleStyleSheet()
+    styles = {
+        "title": ParagraphStyle(
+            "ReportTitle",
+            parent=base["Title"],
+            fontName="Helvetica-Bold",
+            fontSize=18,         # was 22 — smaller, more compact
+            leading=22,
+            textColor=palette["primary"],  # purple title on white bg
+            spaceAfter=2,
+        ),
+        "subtitle": ParagraphStyle(
+            "ReportSubtitle",
+            parent=base["Normal"],
+            fontName="Helvetica",
+            fontSize=9,          # was 11
+            leading=12,
+            textColor=palette["text_dim"],
+            spaceAfter=10,
+        ),
+        "section": ParagraphStyle(
+            "SectionHeading",
+            parent=base["Heading1"],
+            fontName="Helvetica-Bold",
+            fontSize=11,         # was 14
+            leading=14,
+            textColor=palette["primary"],  # purple section heading
+            spaceBefore=8,
+            spaceAfter=3,
+        ),
+        "subsection": ParagraphStyle(
+            "SubsectionHeading",
+            parent=base["Heading2"],
+            fontName="Helvetica-Bold",
+            fontSize=9,          # was 11
+            leading=12,
+            textColor=palette["text"],
+            spaceBefore=4,
+            spaceAfter=1,
+        ),
+        "body": ParagraphStyle(
+            "Body",
+            parent=base["Normal"],
+            fontName="Helvetica",
+            fontSize=8,          # was 9
+            leading=10,
+            textColor=palette["text"],
+        ),
+        "body_dim": ParagraphStyle(
+            "BodyDim",
+            parent=base["Normal"],
+            fontName="Helvetica",
+            fontSize=8,          # was 9
+            leading=10,
+            textColor=palette["text_dim"],
+        ),
+        "prompt": ParagraphStyle(
+            "Prompt",
+            parent=base["Normal"],
+            fontName="Helvetica",
+            fontSize=8,
+            leading=10,
+            textColor=palette["text"],
+            leftIndent=6,
+            bulletIndent=0,
+            spaceBefore=1,
+            spaceAfter=2,
+        ),
+        "caption": ParagraphStyle(
+            "Caption",
+            parent=base["Normal"],
+            fontName="Helvetica-Oblique",
+            fontSize=7,          # was 8
+            leading=9,
+            textColor=palette["text_dim"],
+            spaceAfter=1,
+        ),
+    }
+    return styles
+
+
+def _table_style(palette: dict, header_bg=None, body_bg=None):
+    """Default table style for the report — primary-tinted header row,
+    alternating row tints for readability, thin primary-colored borders
+    so the columns feel "owned" by the report's brand color. Caller
+    can override header_bg to a different hue for a particular section
+    (we use this for the subscription-costs table to nudge the eye).
+
+    Sizing: tight padding (3pt) and small font (7pt body) so more
+    rows fit per page on the short customer PDF. The header row is
+    bold + 7pt + a tinted background so it still reads as a header
+    even at the small size."""
+    return TableStyle(
+        [
+            # Header row
+            ("BACKGROUND", (0, 0), (-1, 0), header_bg or palette["primary_dim"]),
+            ("TEXTCOLOR", (0, 0), (-1, 0), palette["text"]),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 7),
+            ("ALIGN", (0, 0), (-1, 0), "LEFT"),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+            ("TOPPADDING", (0, 0), (-1, 0), 3),
+            # Body rows
+            ("BACKGROUND", (0, 1), (-1, -1), body_bg or palette["panel"]),
+            ("TEXTCOLOR", (0, 1), (-1, -1), palette["text"]),
+            ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+            ("FONTSIZE", (0, 1), (-1, -1), 7),
+            ("ALIGN", (0, 1), (-1, -1), "LEFT"),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 1), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 1), (-1, -1), 2),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            # Alternating row tint — every other body row gets a
+            # slightly lighter panel so long tables stay readable.
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [
+                palette["panel"],
+                palette["panel_alt"],
+            ]),
+            # Border — thin primary so the table feels "owned" by the
+            # report's brand color without competing with the text.
+            ("BOX", (0, 0), (-1, -1), 0.5, palette["primary"]),
+            ("LINEBELOW", (0, 0), (-1, 0), 1, palette["primary"]),
+            ("LINEAFTER", (0, 0), (-1, -1), 0.25, palette["border"]),
+        ]
+    )
+
+
+def _wrap_table_cell(text, styles, dim=False):
+    """Wrap a cell value as a Paragraph so long text wraps inside the
+    column instead of pushing the column width to 100% of the page.
+    Plain strings get the body style; non-strings (None, int, float)
+    get stringified first."""
+    if text is None:
+        text = "—"
+    s = str(text)
+    return Paragraph(s, styles["body_dim"] if dim else styles["body"])
+
+
+def _build_report_pdf(
+    sessions_with_projects,
+    sections: dict,
+    title: str,
+    subtitle: str,
+    theme: Optional[str] = None,
+) -> bytes:
+    """Build the full PDF and return its bytes. Shared by
+    /report/generate (multi-session, config-driven) and
+    /sessions/{id}/report (single-session, pre-scoped). The same
+    section builders run in both cases — the title/subtitle is the
+    only differentiator.
+
+    `theme` is "light" or "dark". The web UI is dark by default,
+    but generated PDFs default to LIGHT (print-friendly, easier to
+    email, looks good on paper or in a print preview) — the user
+    can pass `theme="dark"` if they want a dark PDF.
+
+    Layout philosophy:
+      - Cover block: title + subtitle (date range / scope).
+      - One section per included key, in _REPORT_SECTION_KEYS order.
+      - Each section gets a colored heading + a table or card list.
+      - Sections that produce zero rows are skipped silently (no
+        "0 rows" placeholder — a 0-row report is still a valid report
+        and we don't want to surface a confusing empty table).
+      - Total API $ / total subscription $ appear in the cover block
+        as the "at a glance" headline so a reader can see the
+        bottom-line without scrolling.
+    """
+    from io import BytesIO
+
+    if theme is None:
+        theme = _REPORT_DEFAULT_THEME
+    if theme not in _REPORT_PALETTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown report theme: {theme!r}. Use 'light' or 'dark'.",
+        )
+    palette = _REPORT_PALETTES[theme]
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=18 * mm,
+        rightMargin=18 * mm,
+        topMargin=18 * mm,
+        bottomMargin=18 * mm,
+        title=title,
+    )
+    styles = _report_styles(palette)
+    story = []
+
+    # ── cover ──
+    story.append(Paragraph(title, styles["title"]))
+    story.append(Paragraph(subtitle, styles["subtitle"]))
+
+    # Total $ rollups — same numbers the UI's "Total spend" tile
+    # shows, computed from the same enriched sessions.
+    total_api = 0.0
+    total_sub = 0.0
+    any_api = False
+    any_sub = False
+    total_prompts = 0
+    for _, s in sessions_with_projects:
+        c = s.get("cost")
+        if c is not None:
+            total_api += c
+            any_api = True
+        u = s.get("usage") or {}
+        uc = u.get("total_cost")
+        if uc is not None:
+            total_sub += uc
+            any_sub = True
+        try:
+            from claude_find_sesion_id import extract_user_prompts
+            total_prompts += len(extract_user_prompts(Path(s["file"])))
+        except (OSError, ValueError):
+            pass
+    summary_data = [
+        [
+            Paragraph(
+                "<b>Total sessions</b><br/>" + str(len(sessions_with_projects)),
+                styles["body"],
+            ),
+            Paragraph(
+                "<b>Total prompts</b><br/>" + str(total_prompts),
+                styles["body"],
+            ),
+            Paragraph(
+                "<b>Total API $</b><br/>"
+                + (f"${total_api:.4f}" if any_api else "—"),
+                styles["body"],
+            ),
+            Paragraph(
+                "<b>Total subscription $</b><br/>"
+                + (f"${total_sub:.4f}" if any_sub else "—"),
+                styles["body"],
+            ),
+        ]
+    ]
+    summary_table = Table(
+        summary_data,
+        colWidths=[(A4[0] - 36 * mm) / 4] * 4,
+    )
+    summary_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), palette["panel"]),
+                ("BOX", (0, 0), (-1, -1), 0.5, palette["primary"]),
+                ("LINEAFTER", (0, 0), (-2, -1), 0.25, palette["border"]),
+                ("ALIGN", (0, 0), (-1, -1), "LEFT"),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                # Tight padding so the summary box doesn't dominate
+                # the page; for a short customer PDF the box
+                # should be a compact "at a glance" strip, not a
+                # full-width banner.
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(summary_table)
+    # Small spacer (3mm) — just enough breathing room between the
+    # summary box and the first section heading.
+    story.append(Spacer(1, 3 * mm))
+
+    # ── per-section content ──
+    any_rendered = False
+    for key in _REPORT_SECTION_KEYS:
+        if not sections.get(key):
+            continue
+        section_def = _REPORT_SECTIONS[key]
+        sec_title, headers, builder, kind = section_def
+        story.append(Paragraph(sec_title, styles["section"]))
+        data = builder(sessions_with_projects)
+        if not data:
+            story.append(
+                Paragraph("No data for this section.", styles["body_dim"])
+            )
+            any_rendered = True
+            # Minimal spacer between an empty section and the next.
+            story.append(Spacer(1, 2 * mm))
+            continue
+        if kind == "table":
+            # First row is the headers; subsequent rows are wrapped
+            # Paragraphs so long text wraps within the column.
+            table_rows = [headers]
+            for r in data:
+                table_rows.append(
+                    [_wrap_table_cell(c, styles) for c in r]
+                )
+            # Auto-size columns: equal share minus a bit for the
+            # leftmost (project) column which gets a touch more room.
+            usable_w = A4[0] - 36 * mm
+            n = len(headers)
+            if n >= 4:
+                widths = [usable_w * 0.22] + [
+                    (usable_w * 0.78) / (n - 1)
+                ] * (n - 1)
+            else:
+                widths = [usable_w / n] * n
+            t = Table(table_rows, colWidths=widths, repeatRows=1)
+            t.setStyle(_table_style(palette))
+            story.append(t)
+        elif kind == "prompts":
+            # Each session is a sub-heading + a numbered list of
+            # prompts. Long prompt text wraps inside the bullet item
+            # because we render it as a Paragraph.
+            for proj, sname, sid, prompts in data:
+                story.append(
+                    Paragraph(
+                        f"<b>{sname}</b> "
+                        f"<font color='{_palette_text_dim_hex(palette)}'>· {proj} · {sid[:8]}</font>",
+                        styles["subsection"],
+                    )
+                )
+                if not prompts:
+                    story.append(Paragraph("No prompts.", styles["body_dim"]))
+                    continue
+                for i, prompt in enumerate(prompts, start=1):
+                    # HTML-escape the prompt text so a stray '<' or
+                    # '&' in a user's pasted prompt doesn't break
+                    # reportlab's XML-ish paragraph parser.
+                    safe = (
+                        prompt.replace("&", "&amp;")
+                        .replace("<", "&lt;")
+                        .replace(">", "&gt;")
+                    )
+                    story.append(
+                        Paragraph(f"<b>#{i}</b>  {safe}", styles["prompt"])
+                    )
+        elif kind == "context":
+            for tup in data:
+                proj, sname, sid = tup[0], tup[1], tup[2]
+                story.append(
+                    Paragraph(
+                        f"<b>{sname}</b> "
+                        f"<font color='{_palette_text_dim_hex(palette)}'>· {proj} · {sid[:8]}</font>",
+                        styles["subsection"],
+                    )
+                )
+                if tup[3] is None:
+                    story.append(
+                        Paragraph("No /context capture saved.", styles["body_dim"])
+                    )
+                    continue
+                sidecar, captured_at, usage = tup[3], tup[4], tup[5]
+                if usage:
+                    pct = usage.get("percent") or "—"
+                    used = usage.get("used") or "—"
+                    total = usage.get("total") or "—"
+                    story.append(
+                        Paragraph(
+                            f"<b>{pct}% used</b>  ({used} / {total} tokens)",
+                            styles["body"],
+                        )
+                    )
+                story.append(
+                    Paragraph(
+                        f"<font color='{_palette_text_dim_hex(palette)}'>{sidecar} · captured {captured_at}</font>",
+                        styles["caption"],
+                    )
+                )
+        any_rendered = True
+        # 2mm spacer between sections — small enough to keep the
+        # PDF compact, large enough to visually separate two
+        # sections on the page.
+        story.append(Spacer(1, 2 * mm))
+
+    if not any_rendered:
+        story.append(
+            Paragraph(
+                "No sections selected — enable at least one in the report "
+                "config and try again.",
+                styles["body_dim"],
+            )
+        )
+
+    # ── footer / page numbers + page background ──
+    def _on_page(canvas, doc_):
+        canvas.saveState()
+        # Paint the page background first so the table/text content
+        # drawn on top of it stays visible. reportlab's
+        # SimpleDocTemplate doesn't fill the page itself — the canvas
+        # is transparent by default. We fill the full A4 sheet
+        # (A4[0] × A4[1] points, 0,0 origin at bottom-left).
+        canvas.setFillColor(palette["page_bg"])
+        canvas.rect(
+            0,
+            0,
+            A4[0],
+            A4[1],
+            stroke=0,
+            fill=1,
+        )
+        # Footer text (timestamp + page number) — drawn on top of
+        # the page background.
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(palette["text_dim"])
+        canvas.drawString(
+            18 * mm,
+            10 * mm,
+            f"aibaclaudeprompts · generated {_report_filename().replace('aibastion_report_', '').replace('.pdf', '')} (UTC)",
+        )
+        canvas.drawRightString(
+            A4[0] - 18 * mm,
+            10 * mm,
+            f"Page {doc_.page}",
+        )
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=_on_page, onLaterPages=_on_page)
+    return buf.getvalue()
+
+
+def _palette_text_dim_hex(palette: dict) -> str:
+    """Return the text_dim color of a palette as a 6-digit hex string
+    (no leading '#') so it can be inlined into reportlab's
+    <font color='…'> markup. reportlab's color parser needs the hex
+    form; we use `HexColor.hexval()` which returns the underlying
+    hex string in lowercase. str(HexColor) returns reportlab's
+    verbose `color(r,g,b,a)` form which the parser doesn't accept
+    inside <font color=…>. The text_dim color is the only one
+    that goes into inline <font> markup (the others are used as
+    table style backgrounds which take color objects directly)."""
+    return palette["text_dim"].hexval()
+
+
+def _report_section_counts(sessions_with_projects, sections: dict) -> dict:
+    """Per-section row counts for the preview payload. Skips empty
+    sections so the user can tell at a glance which sections would
+    actually contribute data. A count of 0 means no matching
+    sessions or no sidecar files exist; a count of None means the
+    user unchecked that section."""
+    counts = {}
+    for key in _REPORT_SECTION_KEYS:
+        if not sections.get(key):
+            counts[key] = None
+            continue
+        try:
+            counts[key] = len(_REPORT_SECTIONS[key][2](sessions_with_projects))
+        except Exception as exc:
+            log.warning("Report section %s count failed: %s", key, exc)
+            counts[key] = None
+    return counts
+
+
+def _report_subtitle(projects, from_ts, to_ts) -> str:
+    """One-line subtitle for the report cover. Date range is rendered
+    as a human span when known, 'all sessions' otherwise; project
+    scope is the resolved list of display names, capped to 3 to keep
+    the cover from getting absurdly wide on a 'every project' run."""
+    from datetime import datetime, timezone
+
+    project_names = [finder.project_display_name(p) for p in projects]
+    if len(project_names) == 0:
+        scope = "no projects"
+    elif len(project_names) == 1:
+        scope = project_names[0]
+    elif len(project_names) <= 3:
+        scope = ", ".join(project_names)
+    else:
+        scope = f"{len(project_names)} projects ({', '.join(project_names[:2])}, …)"
+
+    if from_ts is None and to_ts is None:
+        span = "all sessions"
+    else:
+        f = (
+            datetime.fromtimestamp(from_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            if from_ts
+            else "—"
+        )
+        t = (
+            datetime.fromtimestamp(to_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            if to_ts
+            else "—"
+        )
+        span = f"{f} → {t}"
+
+    return f"{span} · {scope} · generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
+
+
+@app.post("/report/preview")
+def report_preview(body: ReportConfigBody) -> dict:
+    """Echo back the resolved config + a per-section row count + a
+    total-spend preview so the user can sanity-check what the
+    download will contain BEFORE hitting the download button. Cheap
+    enough (it just runs the same collection + count helpers) that
+    we don't gate it on a 'should we really recompute this' flag."""
+    projects, sessions_with_projects, sections, from_ts, to_ts = _collect_report_sessions(
+        body.projects, body.date_range, body.from_date, body.to_date, body.sections
+    )
+    total_api = 0.0
+    total_sub = 0.0
+    any_api = False
+    any_sub = False
+    for _, s in sessions_with_projects:
+        c = s.get("cost")
+        if c is not None:
+            total_api += c
+            any_api = True
+        u = s.get("usage") or {}
+        uc = u.get("total_cost")
+        if uc is not None:
+            total_sub += uc
+            any_sub = True
+    return {
+        "config": {
+            "projects": [finder.project_display_name(p) for p in projects],
+            "date_range": body.date_range,
+            "from_date": body.from_date,
+            "to_date": body.to_date,
+            "from_ts": from_ts,
+            "to_ts": to_ts,
+            "sections": sections,
+        },
+        "session_count": len(sessions_with_projects),
+        "project_count": len(projects),
+        "totals": {
+            "api_cost": round(total_api, 6) if any_api else None,
+            "subscription_cost": round(total_sub, 6) if any_sub else None,
+        },
+        "section_counts": _report_section_counts(sessions_with_projects, sections),
+    }
+
+
+@app.post("/report/generate")
+def report_generate(body: ReportConfigBody) -> Response:
+    """Build the configured report and stream it back as a downloadable
+    PDF. Mirrors the existing /export/sessions.* route contract:
+    Content-Disposition with the aibastion-report-<filename> prefix
+    (CORS exposes the header so the browser sees the real name).
+    PDF defaults to light theme (body.theme=None → backend default)."""
+    projects, sessions_with_projects, sections, from_ts, to_ts = _collect_report_sessions(
+        body.projects, body.date_range, body.from_date, body.to_date, body.sections
+    )
+    title = "Claude usage report"
+    subtitle = _report_subtitle(projects, from_ts, to_ts)
+    pdf_bytes = _build_report_pdf(
+        sessions_with_projects, sections, title, subtitle, theme=body.theme
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{_report_filename()}"'},
+    )
+
+
+class SessionReportBody(BaseModel):
+    sections: dict = {}
+    # Same light/dark PDF theme as the multi-session report. The
+    # single-session button on the Session Detail screen is a
+    # one-click download, so the user doesn't get to pick a theme
+    # in a modal — but the config schema is the same shape so a
+    # future frontend could surface a theme toggle if needed.
+    theme: Optional[str] = None
+
+
+@app.post("/sessions/{session_id}/report")
+def session_report(session_id: str, body: SessionReportBody) -> Response:
+    """Single-session PDF report. The Sessions-screen row button and
+    the Session-Detail header button both POST here. Scope is
+    fixed to the current session (no project picker, no date range)
+    because the use-case is "give me a PDF of this one session" —
+    the user can switch to the Projects screen for a wider report.
+    PDF defaults to light theme (body.theme=None → backend default)."""
+    projects, sessions_with_projects, sections, _, _ = _collect_report_sessions_for_session(
+        session_id, body.sections
+    )
+    project_display = finder.project_display_name(projects[0]) if projects else "—"
+    session_name = (
+        sessions_with_projects[0][1].get("session_name") or "<no session name>"
+        if sessions_with_projects
+        else "—"
+    )
+    title = f"Session report · {session_name}"
+    # Build the subtitle directly rather than reusing
+    # _report_subtitle (which would tack on its own "all sessions · …
+    # · generated" tail and double up with our scope line).
+    from datetime import datetime, timezone
+    subtitle = (
+        f"{project_display} · session {session_id[:8]} · "
+        f"generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
+    )
+    pdf_bytes = _build_report_pdf(
+        sessions_with_projects, sections, title, subtitle, theme=body.theme
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{_report_filename()}"'},
+    )
 
 
 @app.get("/sessions/{session_id}")
@@ -1477,6 +2655,104 @@ def _mcp_export_sessions_csv(output_path: Optional[str] = None) -> dict:
     with open(path, "w", newline="", encoding="utf-8") as f:
         _write_sessions_csv(f, rows)
     return {"path": str(path), "row_count": len(rows)}
+
+
+# Mirror of ReportConfigBody for the MCP tool — the JSON shape the
+# tool accepts has to match the REST endpoint's body so an agent
+# can call both interchangeably.
+def _mcp_report_payload_from_args(
+    projects: Optional[list[str]],
+    date_range: Optional[str],
+    from_date: Optional[str],
+    to_date: Optional[str],
+    sections: Optional[dict],
+) -> dict:
+    return {
+        "projects": list(projects) if projects else [],
+        "date_range": date_range or "all",
+        "from_date": from_date,
+        "to_date": to_date,
+        "sections": dict(sections) if sections else {},
+    }
+
+
+@mcp_server.tool(name="generate_report")
+@_mcp_tool_logger("generate_report")
+def _mcp_generate_report(
+    projects: Optional[list[str]] = None,
+    date_range: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    sections: Optional[dict] = None,
+    theme: Optional[str] = None,
+    output_path: Optional[str] = None,
+) -> dict:
+    """Build a configurable PDF report (the same one the web UI's
+    "Generate report" button generates) and write it to a local file.
+    Use this when a customer asks for a comprehensive export of their
+    Claude usage — session names and IDs, API and subscription cost,
+    the per-capture cost history, the full prompt list, and the
+    latest /context window usage — across one or more projects,
+    optionally narrowed to a date range.
+
+    All arguments are optional:
+      - projects: list of project display names (e.g.
+        ["-home-robert-aish-proj-aibafe"]). Omit or pass [] to include
+        every project on this machine.
+      - date_range: "all" (default), "7d", "30d", or "custom". For
+        "custom" you must also pass from_date + to_date as YYYY-MM-DD.
+      - sections: dict of section_key -> bool. The known keys are
+        session_overview, api_costs, subscription_costs,
+        subscription_usage, cost_history, prompts, context. Omit (or
+        pass {}) to include every section.
+      - theme: "light" (default) or "dark". The PDF is light by
+        default; pass "dark" if the caller wants a dark PDF.
+      - output_path: directory drops a timestamped PDF into it, file
+        path uses it verbatim, omitted = ~/Downloads/aibastion_report_<UTC>.pdf.
+
+    Returns the path actually written, the session count, and a
+    per-section row-count summary so the calling agent can confirm
+    what was generated without re-reading the file.
+    """
+    payload = _mcp_report_payload_from_args(
+        projects, date_range, from_date, to_date, sections
+    )
+    payload["theme"] = theme
+    body = ReportConfigBody(**payload)
+    projects_out, sessions_with_projects, sections_resolved, from_ts, to_ts = (
+        _collect_report_sessions(
+            body.projects, body.date_range, body.from_date, body.to_date, body.sections
+        )
+    )
+    title = "Claude usage report"
+    subtitle = _report_subtitle(projects_out, from_ts, to_ts)
+    pdf_bytes = _build_report_pdf(
+        sessions_with_projects, sections_resolved, title, subtitle, theme=body.theme
+    )
+    path = _resolve_report_path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(pdf_bytes)
+    section_counts = _report_section_counts(sessions_with_projects, sections_resolved)
+    total_rows = sum((c or 0) for c in section_counts.values())
+    return {
+        "path": str(path),
+        "session_count": len(sessions_with_projects),
+        "total_rows": total_rows,
+        "section_counts": section_counts,
+    }
+
+
+def _resolve_report_path(output_path: Optional[str]) -> Path:
+    """Same semantics as _resolve_export_path: exact file path, or a
+    directory for a timestamped file. Omitted: ~/Downloads if it
+    exists, else $HOME. Always .pdf — the report is PDF-only."""
+    if output_path:
+        path = Path(output_path).expanduser()
+        return path / _report_filename() if path.is_dir() else path
+    downloads = Path.home() / "Downloads"
+    base = downloads if downloads.is_dir() else Path.home()
+    return base / _report_filename()
 
 
 app.mount("/mcp", mcp_server.streamable_http_app())
