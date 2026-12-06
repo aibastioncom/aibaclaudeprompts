@@ -281,3 +281,59 @@ through the config modal.
   a 400-ish "unexpected keyword argument" from FastMCP's schema
   check — this is a breaking change for that tool, intentional
   and called out so it's not a silent surprise.
+
+## Pin `mcp<2` — the published 0.14.0 image could not boot
+
+`backend/requirements.txt` declared `mcp>=1.28` with no upper bound.
+pip resolves a bare `>=` to the newest release on every *fresh*
+install, so the requirement silently crossed into mcp 2.x — the
+release that renamed `FastMCP` to `MCPServer` and removed
+`mcp.server.fastmcp`. `backend/app.py` imports exactly that module:
+
+```python
+from mcp.server.fastmcp import FastMCP
+```
+
+so a fresh install — or any Docker build, which always starts from a
+clean layer — died at import time:
+
+```
+ModuleNotFoundError: No module named 'mcp.server.fastmcp'.
+This is mcp 2.x, where FastMCP was renamed to MCPServer ...
+```
+
+The published `aibastion/aibaclaudeprompts:0.14.0` and `:latest`
+images therefore exited code 1 at boot, before uvicorn ever bound
+the port. The repository's own `backend/.venv` kept working because
+an existing venv is never re-resolved — which is why the checkout
+looked healthy while the published image was dead. `.env`'s stale
+`VERSION=0.13.0` hid the problem a second time over: deploying
+without syncing it would have re-tagged the *working* 0.13.0 image
+with 0.14.0 code.
+
+The fix is the upper bound the requirement was always missing:
+
+```
+mcp>=1.28,<2
+```
+
+Verified: a throwaway venv now resolves mcp 1.30.0 and imports
+`app` cleanly; a locally built image boots, serves `/health` as
+`{"ok":true,"version":"0.14.0",…}`, answers the frontend at `/`,
+and lists all 11 MCP tools over `/mcp/mcp`.
+
+### Notes
+
+- Version strings stay at **0.14.0** — this is a repair of the
+  0.14.0 image, not a new release. `.env`'s `VERSION` and
+  `EXPO_PUBLIC_VERSION` were synced from their stale `0.13.0` /
+  `0.12.0` values up to `0.14.0` so the Docker Hub tag matches the
+  code it ships.
+- The general rule this exposes: **every dependency with a known
+  breaking major must carry an upper bound**, and the health of a
+  dependency set is proven in a throwaway venv — never in the
+  project's existing one, which structurally cannot show a broken
+  pin.
+- The published `:0.14.0` and `:latest` tags were overwritten with
+  the fixed build. The previous (boot-broken) manifests remain
+  addressable by digest but are superseded by the tag.
