@@ -14,6 +14,20 @@ The four scripts in `utils/` do all the parsing:
 The frontend talks to a small FastAPI backend that imports those scripts
 as modules — no logic is duplicated.
 
+## Links
+
+| What | Where |
+|---|---|
+| **Docker Hub image** | <https://hub.docker.com/r/aibastion/aibaclaudeprompts> |
+| **Docker Hub tags** (pick a version) | <https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags> → [0.14.0](https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags?name=0.14.0) |
+| **Source code** | <https://gitlab.com/aibastion/aibaclaudeprompts> |
+| **Releases / tags** | <https://gitlab.com/aibastion/aibaclaudeprompts/-/tags> |
+
+```sh
+docker pull aibastion/aibaclaudeprompts:0.14.0   # pinned to a release
+docker pull aibastion/aibaclaudeprompts:latest     # rolling
+```
+
 ## Three ways to run it
 
 | # | How                                   | You get the UI at         | Best for                          |
@@ -170,6 +184,7 @@ works without it. See [`MCP.md`](MCP.md) for why MCP itself is
 documented as a **local-run-only** feature for now, not a Docker one.
 
 Image page: <https://hub.docker.com/r/aibastion/aibaclaudeprompts>.
+All published tags: <https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags>.
 Pin to a specific release with `:0.14.0` instead of `:latest`. Then open
 <http://localhost:8765>.
 
