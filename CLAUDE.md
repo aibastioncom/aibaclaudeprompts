@@ -2,6 +2,16 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Repository hosting
+
+The main repo is **GitHub**: `git@github.com:aibastioncom/aibaclaudeprompts.git`
+(remote `origin`). The old GitLab repo (`gitlab.com/aibastion/aibaclaudeprompts`,
+remote `gitlab`) is a read-only **archive** — don't push new work there.
+Public URLs in `README.md`, `MCP.md` and `aibastion-plugin/.claude-plugin/plugin.json`
+point at GitHub; old changelogs under `docs/` keep their historical GitLab URLs.
+Docker Hub stays at `aibastion/aibaclaudeprompts` (a different namespace from
+the GitHub org `aibastioncom`).
+
 ## Architecture (the non-obvious bits)
 
 **Business logic lives in `utils/`, not the backend.** The four scripts

@@ -254,7 +254,7 @@ aibastion@skills-dir` shows its component inventory).
 and never checked this repo out):
 
 ```sh
-claude plugin marketplace add https://gitlab.com/aibastion/aibaclaudeprompts.git
+claude plugin marketplace add https://github.com/aibastioncom/aibaclaudeprompts.git
 claude plugin install aibastion@aibaclaudeprompts
 ```
 

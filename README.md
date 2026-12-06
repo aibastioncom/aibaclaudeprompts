@@ -20,8 +20,8 @@ as modules — no logic is duplicated.
 |---|---|
 | **Docker Hub image** | <https://hub.docker.com/r/aibastion/aibaclaudeprompts> |
 | **Docker Hub tags** (pick a version) | <https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags> → [0.14.0](https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags?name=0.14.0) |
-| **Source code** | <https://gitlab.com/aibastion/aibaclaudeprompts> |
-| **Releases / tags** | <https://gitlab.com/aibastion/aibaclaudeprompts/-/tags> |
+| **Source code** | <https://github.com/aibastioncom/aibaclaudeprompts> |
+| **Releases / tags** | <https://github.com/aibastioncom/aibaclaudeprompts/tags> |
 
 ```sh
 docker pull aibastion/aibaclaudeprompts:0.14.0   # pinned to a release
@@ -158,7 +158,7 @@ step 3 of [`MCP.md`](MCP.md)).
 **Install (no local clone — e.g. you only run the Docker image):**
 
 ```sh
-claude plugin marketplace add https://gitlab.com/aibastion/aibaclaudeprompts.git
+claude plugin marketplace add https://github.com/aibastioncom/aibaclaudeprompts.git
 claude plugin install aibastion@aibaclaudeprompts
 ```
 
