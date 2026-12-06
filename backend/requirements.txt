@@ -2,7 +2,7 @@ fastapi>=0.110
 uvicorn[standard]>=0.27
 pydantic>=2.5
 ftfy>=6.2
-mcp>=1.28
+mcp>=1.28,<2
 openpyxl>=3.1
 # "Generate report" PDF pipeline. reportlab draws tables + paragraphs
 # onto an A4 page; Pillow is a transitive dep (reportlab uses PIL for
