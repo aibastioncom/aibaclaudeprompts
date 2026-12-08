@@ -67,6 +67,32 @@ def extract_text(content) -> str:
     return ""
 
 
+# Claude Code wraps pasted text in <pasted_content id="..."> ... </pasted_content id="...">.
+# A prompt that is *only* a paste therefore starts with "<" and used to be
+# dropped as system-injected; unwrap the tags so the pasted text is kept.
+_PASTED_TAG_RE = re.compile(r"[ \t]*</?pasted_content\b[^>]*>[ \t]*\n?")
+
+
+def prompt_text_from_record(obj: dict) -> Optional[str]:
+    """Return the human-typed prompt text of a .jsonl record, or None.
+
+    Skips non-user records, meta records (``isMeta``: system reminders,
+    subagent hand-backs, ...), records whose ``origin.kind`` is not
+    ``human`` (peer/agent messages, task notifications), and
+    system-injected blocks whose text starts with "<" (command output etc.).
+    """
+    if obj.get("type") != "user" or obj.get("isMeta"):
+        return None
+    origin = obj.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
+        return None
+    text = extract_text(obj.get("message", {}).get("content", ""))
+    text = _PASTED_TAG_RE.sub("", text).strip()
+    if not text or text.startswith("<"):
+        return None
+    return text
+
+
 def extract_user_prompts(jsonl_file: Path) -> list[str]:
     prompts: list[str] = []
 
@@ -82,11 +108,8 @@ def extract_user_prompts(jsonl_file: Path) -> list[str]:
                 except json.JSONDecodeError:
                     continue
 
-                if obj.get("type") != "user":
-                    continue
-
-                text = extract_text(obj.get("message", {}).get("content", ""))
-                if text and not text.lstrip().startswith("<"):
+                text = prompt_text_from_record(obj)
+                if text:
                     prompts.append(text)
 
     except OSError:

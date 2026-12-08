@@ -462,8 +462,9 @@ def _sidecar_file_meta(p: Path) -> dict:
 
 def _count_user_prompts_after(jsonl_path: Path, after_ts: float) -> int:
     """Count real user prompts in a .jsonl whose timestamp is later than
-    after_ts (epoch seconds). System-injected user blocks (content starting
-    with '<') are excluded, matching finder.extract_user_prompts."""
+    after_ts (epoch seconds). Uses finder.prompt_text_from_record, so the
+    filtering (meta/peer records, system-injected '<' blocks, pasted-content
+    unwrapping) matches finder.extract_user_prompts exactly."""
     import json as _json
     from datetime import datetime as _dt
 
@@ -489,8 +490,7 @@ def _count_user_prompts_after(jsonl_path: Path, after_ts: float) -> int:
                     continue
                 if ts <= after_ts:
                     continue
-                text = finder.extract_text(obj.get("message", {}).get("content", ""))
-                if text and not text.lstrip().startswith("<"):
+                if finder.prompt_text_from_record(obj):
                     count += 1
     except OSError:
         return 0
