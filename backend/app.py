@@ -504,7 +504,17 @@ def _count_user_prompts_after(jsonl_path: Path, after_ts: float) -> int:
 def _compute_cost_staleness(session_file: Path, cost_file: Optional[Path]) -> dict:
     """Shared staleness logic used by both the sessions list and the
     cost endpoint, so saving /cost in the detail view immediately
-    clears the warning banner without waiting for a sessions reload."""
+    clears the warning banner without waiting for a sessions reload.
+
+    A subscription ``/usage`` capture counts as a spend capture too, so
+    the freshness reference is the newer of the latest cost and usage
+    sidecars. This is mode-agnostic, like the UI's merged cost box: a
+    session with only usage captures is never flagged "no /cost saved"."""
+    usage_file = combined_mod._find_latest_sidecar(session_file, "usage")
+    if usage_file is not None and (
+        cost_file is None or _cost_saved_at(usage_file) > _cost_saved_at(cost_file)
+    ):
+        cost_file = usage_file
     prompts_after_cost = 0
     cost_missing = False
     if cost_file is not None:

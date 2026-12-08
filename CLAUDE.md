@@ -104,7 +104,11 @@ allowed; two or more means real work happened after the `/cost`
 capture so the saved total is out of date. The count comes from
 `_count_user_prompts_after(jsonl, after_ts)` in `backend/app.py` —
 reuse it instead of writing a new walker. The threshold `> 1` is a
-hardcoded magic number with a comment at the use site.
+hardcoded magic number with a comment at the use site. "Latest
+cost sidecar" means the newer of the latest `_cost_` and `_usage_`
+sidecar (`_compute_cost_staleness`), so a subscription-only session
+with a fresh `/usage` capture isn't flagged `cost_missing` — the
+check is mode-agnostic, matching the merged cost box in the UI.
 
 **The cost sidecar's save-time prefers content, but only when the ISO
 is TZ-aware.** `_cost_saved_at(cost_file)` parses the `Saved at: <ISO>`
