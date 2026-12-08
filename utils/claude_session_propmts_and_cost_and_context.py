@@ -15,7 +15,7 @@ from claude_find_sesion_id import (
 
 
 PARSED_COST_RE = re.compile(r"Total cost \(parsed\):\s*\$?([\d.,]+)", re.IGNORECASE)
-RAW_COST_RE = re.compile(r"Total cost:\s*\$?([\d.,]+)", re.IGNORECASE)
+RAW_COST_RE = re.compile(r"(?:Total|Estimated) cost:\s*\$?([\d.,]+)", re.IGNORECASE)
 # Header line written by save_cost_to_file when the user marks a capture
 # as a fresh session segment (a reset hidden behind an ascending cost).
 SEGMENT_RESET_RE = re.compile(r"^Segment:\s*reset\s*$", re.IGNORECASE | re.MULTILINE)

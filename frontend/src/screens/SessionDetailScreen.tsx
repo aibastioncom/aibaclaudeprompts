@@ -24,6 +24,8 @@ import {
   Session,
   StatusInfo,
   TrackingMode,
+  LiveQuota,
+  LiveQuotaWindow,
   UsageFileMeta,
   UsageInfo,
 } from '../api';
@@ -248,7 +250,7 @@ function MetricModeToggle() {
       title: 'API',
       description: (
         <>
-          Pay-as-you-go billing. Tracks $ spend from <Mono>/cost</Mono>.
+          Pay-as-you-go billing. Tracks $ spend from <Mono>/cost</Mono> (an alias of <Mono>/usage</Mono>).
         </>
       ),
     },
@@ -258,7 +260,7 @@ function MetricModeToggle() {
       title: 'Subscription',
       description: (
         <>
-          Pro/Max plan. Tracks quota % and notional $ from <Mono>/usage</Mono>.
+          Pro/Max plan. Tracks quota % and notional $ from <Mono>/usage</Mono> (same screen as <Mono>/cost</Mono>, plus plan bars).
         </>
       ),
     },
@@ -669,10 +671,12 @@ function PromptRow({ index, text }: { index: number; text: string }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// Shared paste classifier — /cost and /usage output both contain a
-// "Total cost" line, so that alone can't tell them apart. The one signal
-// that's unique to /usage is its quota block ("Current session" /
-// "Current week"), which /cost output never has.
+// Shared paste classifier. In current Claude Code /cost is just an alias
+// for /usage — it's one screen. What differs is the *billing*: API users'
+// screen has only the cost line ("Total cost" in older builds, "Estimated
+// cost" now), while subscribers' screen adds the plan-quota block
+// ("Current session" / "Current week"). So the quota block decides which
+// tracking mode a paste belongs to, not which command produced it.
 // ─────────────────────────────────────────────────────────────────────────
 
 type PasteIssue =
@@ -680,7 +684,7 @@ type PasteIssue =
   | { kind: 'unrecognized'; message: string };
 
 const QUOTA_BLOCK_RE = /Current (session|week)/i;
-const COST_LINE_RE = /Total cost/i;
+const COST_LINE_RE = /(Total|Estimated) cost/i;
 
 function classifyPaste(trimmed: string, expect: 'cost' | 'usage'): PasteIssue | null {
   if (!trimmed) return null;
@@ -694,9 +698,9 @@ function classifyPaste(trimmed: string, expect: 'cost' | 'usage'): PasteIssue | 
         switchTo: 'subscription',
         message: (
           <>
-            This looks like <Mono>/usage</Mono> output — it has a "Current
-            session/week" quota section, which <Mono>/cost</Mono> output never
-            does. Save it on the Subscription side instead.
+            This looks like subscription output — it has a "Current
+            session/week" plan-quota section, which only subscribers' <Mono>/usage</Mono>
+            (alias <Mono>/cost</Mono>) screen shows. Save it on the Subscription side instead.
           </>
         ),
       };
@@ -705,7 +709,7 @@ function classifyPaste(trimmed: string, expect: 'cost' | 'usage'): PasteIssue | 
       return {
         kind: 'unrecognized',
         message:
-          'Doesn\'t look like /cost output — expected a line containing "Total cost".',
+          'Doesn\'t look like /cost or /usage output — expected a "Total cost" or "Estimated cost" line.',
       };
     }
     return null;
@@ -718,9 +722,9 @@ function classifyPaste(trimmed: string, expect: 'cost' | 'usage'): PasteIssue | 
       switchTo: 'api',
       message: (
         <>
-          This looks like <Mono>/cost</Mono> output — it has no "Current
-          session/week" quota section, which <Mono>/usage</Mono> output always
-          includes. Save it on the API side instead.
+          This looks like API-billing output — it has a cost line but no
+          "Current session/week" plan-quota section, which a subscriber's{' '}
+          <Mono>/usage</Mono> screen always includes. Save it on the API side instead.
         </>
       ),
     };
@@ -729,7 +733,7 @@ function classifyPaste(trimmed: string, expect: 'cost' | 'usage'): PasteIssue | 
     return {
       kind: 'unrecognized',
       message:
-        'Doesn\'t look like /usage output — expected "Current session/week" or "Total cost".',
+        'Doesn\'t look like subscription /usage output — expected a "Current session/week" quota section.',
     };
   }
   return null;
@@ -914,7 +918,7 @@ function CostTab({
           value={paste}
           onChangeText={(t) => setPaste(repairMojibake(t))}
           multiline
-          placeholder={'Total cost: $0.1234\nTotal duration (API): …'}
+          placeholder={'Estimated cost: $0.1234\nTotal duration (API): …'}
           placeholderTextColor={theme.colors.textDim}
           style={[
             styles.textarea,
@@ -1182,11 +1186,13 @@ function UsageTab({
   // total, not the delta). Mirrors CostTab's checkbox — /usage's "Total
   // cost" line accrues the same way /cost's does.
   const [segmentReset, setSegmentReset] = useState(false);
+  const [liveQuota, setLiveQuota] = useState<LiveQuota | null>(null);
 
   useEffect(() => {
     api.getUsage(session.session_id).then((d) => {
       setLatest(d.latest);
       setUsage(d.latest_usage);
+      setLiveQuota(d.live_quota);
       setTotal(d.total);
       setSaved(d.saved_files);
     });
@@ -1205,7 +1211,7 @@ function UsageTab({
       return;
     }
     if (issue) {
-      notify('error', issue.kind === 'cross' ? 'This looks like /cost output.' : issue.message);
+      notify('error', issue.kind === 'cross' ? 'This looks like API-billing output (no plan-quota section).' : issue.message);
       return;
     }
     setSaving(true);
@@ -1230,8 +1236,38 @@ function UsageTab({
     }
   };
 
+  const fmtWindow = (w: LiveQuotaWindow | null) =>
+    w?.used_percentage != null ? `${Math.round(w.used_percentage)}%` : '—';
+  const fmtReset = (w: LiveQuotaWindow | null) =>
+    w?.resets_at ? `resets ${new Date(w.resets_at).toLocaleString()}` : undefined;
+
   return (
     <>
+      {liveQuota && (
+        <Card
+          title="Live plan quota"
+          subtitle={
+            liveQuota.updated_at
+              ? `From the statusline, updated ${new Date(liveQuota.updated_at).toLocaleString()}`
+              : 'From the statusline'
+          }
+        >
+          <StatRow>
+            <Stat
+              label="5-hour session"
+              value={fmtWindow(liveQuota.five_hour)}
+              hint={fmtReset(liveQuota.five_hour)}
+              tone="accent"
+            />
+            <Stat
+              label="7-day week"
+              value={fmtWindow(liveQuota.seven_day)}
+              hint={fmtReset(liveQuota.seven_day)}
+              tone="accent"
+            />
+          </StatRow>
+        </Card>
+      )}
       <Card
         title="Latest spend"
         subtitle={latest ? latest.name : 'No /usage capture yet'}
@@ -1286,7 +1322,7 @@ function UsageTab({
           value={paste}
           onChangeText={(t) => setPaste(repairMojibake(t))}
           multiline
-          placeholder={'Total cost: $0.07\n…\nCurrent week (all models)\n  12% used\nResets …'}
+          placeholder={'Estimated cost: $0.07\n…\nCurrent week (all models)\n  12% used\nResets …'}
           placeholderTextColor={theme.colors.textDim}
           style={[
             styles.textarea,

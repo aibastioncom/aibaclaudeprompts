@@ -46,6 +46,7 @@ user@host:~/path | Model Display Name | Ctx [████░░░░░░] 42%
 | Model name | `.model.display_name` | e.g. `"Sonnet 5"`. |
 | Context bar + `%` | `.context_window.used_percentage` | 10-block bar (`█`/`░`); percentage is input-tokens-only (`input + cache_creation + cache_read`), does **not** include output tokens. `--` shown if the field is `null` (before the first API response, or right after `/compact`). |
 | `$X.XX` | `.cost.total_cost_usd` | Estimated session cost in USD, computed client-side by Claude Code. Resets to `$0` on `/clear`. Omitted entirely if the field is absent/null. |
+| `5h N% · 7d N%` | `.rate_limits.five_hour/seven_day.used_percentage` | Subscription plan quota. Claude Code sends `rate_limits` only to claude.ai Pro/Max/Ultra subscribers (or behind a gateway with a spend limit), and only after the session's first API response — so API-billed sessions never show this segment. `?` for a window that's missing. |
 
 Colors: user@host in bright green (`\033[01;32m`), path in bright blue
 (`\033[01;34m`), everything after the first `:` dimmed (`\033[02m`).
@@ -65,18 +66,31 @@ Relevant fields consumed here, straight from the official schema
 - `model.display_name`
 - `context_window.used_percentage`
 - `cost.total_cost_usd`
+- `rate_limits.five_hour` / `rate_limits.seven_day` (`used_percentage` 0–100,
+  `resets_at` Unix epoch seconds)
 - `session_id`
 
 ## Live-cost side effect (aibaclaudeprompts integration)
 
 Beyond printing to stdout, the script also writes
 `~/.claude/statusline-cost/<session_id>.json` (atomically, via a `.tmp` file
-+ `mv`) whenever both `session_id` and `cost.total_cost_usd` are present in
-that invocation's input:
++ `mv`) whenever `session_id` and at least one of `cost.total_cost_usd` /
+`rate_limits` are present in that invocation's input:
 
 ```json
-{"session_id": "<session_id>", "cost_usd": 1.2345, "updated_at": "2026-07-20T14:11:06Z"}
+{"session_id": "<session_id>", "cost_usd": 1.2345,
+ "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 1738425600},
+                 "seven_day": {"used_percentage": 41.2, "resets_at": 1738857600}},
+ "updated_at": "2026-07-20T14:11:06Z"}
 ```
+
+`rate_limits` is copied verbatim from Claude Code's input (`null` for API
+billing). The backend reads it back as `check_subscription_usage`'s
+`live_quota` (and the Spend tab's "Live plan quota" card in Subscription
+mode) via `_statusline_live_quota_for_session` — the automatic counterpart
+of the "Current session / Current week" bars in a subscriber's `/usage`
+screen, no paste needed. Older script copies that only wrote `cost_usd`
+keep working; `live_quota` is just `null` for them.
 
 This exists because `aibaclaudeprompts`' MCP `check_checkpoint_cost` tool
 (`backend/app.py`, `_statusline_live_cost_for_session`) previously had no
@@ -97,7 +111,7 @@ pruning.
 
 Fields available but *not* currently used by this script: `cost.total_duration_ms`,
 `cost.total_api_duration_ms`, `cost.total_lines_added/removed`,
-`rate_limits.five_hour/seven_day.used_percentage`, `exceeds_200k_tokens`,
+`rate_limits.spend_limit` (gateway users), `exceeds_200k_tokens`,
 `effort.level`, `thinking.enabled`, git/PR/worktree info, etc. — see the docs
 page for the full list if extending this.
 

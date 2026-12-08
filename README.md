@@ -97,6 +97,33 @@ pattern.
 | GET    | `/files/read?path=`                      | read a saved sidecar (sandboxed)                 |
 | *MCP*  | `/mcp/mcp`                                | 8 tools — see [`MCP.md`](MCP.md)                 |
 
+## Track your costs: API vs subscription
+
+**1. Know which billing you're on.**
+- **API**: you pay per token (Claude Console / API key). The dollar cost is real money.
+- **Subscription**: you log in with a Claude Pro/Max plan. You pay a flat fee, so the thing to watch is your
+  **plan quota** (5-hour and weekly % used). The app also shows a *notional* dollar
+  figure (what the session would cost at API prices), but you aren't billed it.
+
+**2. Pick the same mode in the web UI:** open a session → **Spend** tab → **Tracking mode** → *API* or *Subscription*.
+This only changes the UI; the slash commands below work whichever mode is selected.
+
+**3. Save and read with these four commands**, typed inside Claude Code (needs the
+[`aibastion` plugin](#custom-commands-aibastion) and the backend running):
+
+| | **Save** | **Read** |
+|---|---|---|
+| **API** | `/aibastion:api_save`<br>Run it with no argument to auto-save the live cost, or paste your `/cost` output after it.<br>*Web UI:* Spend → API → paste `/cost` → **Save /cost** | `/aibastion:api_read`<br>Shows the current (live) cost and the saved total.<br>*Web UI:* Spend tab, API mode |
+| **Subscription** | `/aibastion:subscription_save`<br>Run it with no argument to auto-save the live quota %, or paste your `/usage` output after it.<br>*Web UI:* Spend → Subscription → paste `/usage` → **Save** | `/aibastion:subscription_read`<br>Shows the 5-hour and weekly quota % and the notional cost.<br>*Web UI:* Spend tab, Subscription mode |
+
+Good to know:
+- `/cost` and `/usage` are the same screen in current Claude Code. On a subscription it
+  also shows the "Current session / Current week" quota bars.
+- The no-argument (auto-save) option and the live figures need the
+  [statusline script](MCP.md) installed. Without it, paste the `/cost` or `/usage` output instead.
+- Don't mix them up: use the **API** pair on API billing and the **Subscription** pair on
+  a subscription.
+
 ## MCP server (local-only)
 
 Claude Code itself (or any MCP client) can check your session cost,
@@ -123,15 +150,14 @@ macOS/Linux/Windows, all 8 tools, troubleshooting: see
 
 ## Custom commands (`aibastion:*`)
 
-This repo ships a small Claude Code **plugin**, named `aibastion`, that
-wraps every MCP tool above as a slash command, grouped by what they do:
+This repo ships a small Claude Code **plugin**, named `aibastion`, with
+these slash commands:
 
-- **Cost ($):** `/aibastion:check_saved_cost`, `/aibastion:check_checkpoint_cost`,
-  `/aibastion:check_total_cost`, `/aibastion:save_cost` (paste a `/cost`
-  output, or run it with no argument to auto-save from the live/checkpoint
-  signal instead)
+- **API billing:** `/aibastion:api_save`, `/aibastion:api_read`
+- **Subscription:** `/aibastion:subscription_save`, `/aibastion:subscription_read`
+  (see [Track your costs](#track-your-costs-api-vs-subscription) for which to use)
+- **Project total:** `/aibastion:check_total_cost` ($ summed across every session in a project)
 - **Context:** `/aibastion:check_context`
-- **Subscription usage:** `/aibastion:check_subscription_usage`
 - **Listing:** `/aibastion:list_projects`, `/aibastion:list_sessions`
 
 The `aibastion:` prefix is guaranteed by Claude Code's plugin namespacing —
@@ -145,15 +171,35 @@ plugin.
 
 **Install (you already have this repo cloned):**
 
+Link the plugin directory into `~/.claude/skills/` (run from the folder
+that contains your clone):
+
 ```sh
-cp -r aibaclaudeprompts/aibastion-plugin ~/.claude/skills/aibastion
+# macOS / Linux
+rm -rf ~/.claude/skills/aibastion          # drop an older copy, if any
+mkdir -p ~/.claude/skills
+ln -s "$PWD/aibaclaudeprompts/aibastion-plugin" ~/.claude/skills/aibastion
+```
+
+```powershell
+# Windows (PowerShell; a junction needs no admin rights)
+Remove-Item -Recurse -Force "$HOME\.claude\skills\aibastion" -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+New-Item -ItemType Junction -Path "$HOME\.claude\skills\aibastion" -Target "$PWD\aibaclaudeprompts\aibastion-plugin"
 ```
 
 Restart Claude Code (or run `/reload-plugins`) and the `/aibastion:*`
-commands are available in every project. Re-run the `cp` after pulling
-updates to this repo — it's a copy, not a symlink, so changes here don't
-propagate automatically (same convention as the statusline scripts in
-step 3 of [`MCP.md`](MCP.md)).
+commands are available in every project. Because it's a link, a
+`git pull` updates the commands too — just restart Claude Code (or
+`/reload-plugins`) afterwards.
+
+> **Upgrading from an earlier install?** Older instructions said
+> `cp -r ... ~/.claude/skills/aibastion`. That copy never updates — and
+> re-running the `cp` onto an existing folder nests a second copy inside
+> it instead of replacing it — so you keep seeing the old command names
+> (`/aibastion:check_saved_cost`, `/aibastion:save_cost`, …) instead of
+> `/aibastion:api_read` and friends. The `rm -rf` / `Remove-Item` line
+> above removes the stale copy; then create the link as shown.
 
 **Install (no local clone — e.g. you only run the Docker image):**
 
@@ -161,6 +207,15 @@ step 3 of [`MCP.md`](MCP.md)).
 claude plugin marketplace add https://github.com/aibastioncom/aibaclaudeprompts.git
 claude plugin install aibastion@aibaclaudeprompts
 ```
+
+To pick up new or renamed commands later:
+
+```sh
+claude plugin marketplace update aibaclaudeprompts
+claude plugin update aibastion@aibaclaudeprompts
+```
+
+then restart Claude Code.
 
 If you already ran the manual `claude mcp add` command above, you can
 drop it once the plugin is installed — `claude mcp remove aibaclaudeprompts --scope user`

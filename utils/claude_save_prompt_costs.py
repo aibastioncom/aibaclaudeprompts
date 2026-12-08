@@ -19,7 +19,10 @@ from claude_find_sesion_id import (
 )
 
 
-COST_LINE_RE = re.compile(r"Total cost:\s*\$?([\d,.]+)", re.IGNORECASE)
+# Claude Code labels this line "Total cost:" in older builds and
+# "Estimated cost:" in current /usage (which /cost is now an alias of) --
+# accept both so pastes from either version parse.
+COST_LINE_RE = re.compile(r"(?:Total|Estimated) cost:\s*\$?([\d,.]+)", re.IGNORECASE)
 
 
 def parse_total_cost(text: str) -> Optional[str]:

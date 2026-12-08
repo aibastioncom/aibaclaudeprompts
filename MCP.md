@@ -147,8 +147,10 @@ anything else.
 ## Tool reference
 
 - **`check_saved_cost(project?, session_id?)`** — consolidated $ cost from
-  saved `/cost` sidecars (same figure the UI shows). Reflects the last
-  manual `/cost` paste, not live spend.
+  saved sidecars: `consolidated_cost` (API-mode `/cost` saves),
+  `subscription_cost` (notional $ from Subscription-mode `/usage` saves)
+  and `combined_cost` (their sum — the "spend" figure the UI shows).
+  Reflects the last manual paste, not live spend.
 - **`check_checkpoint_cost(project?, session_id?)`** — two automatic
   sources for that session, freshest first: `live_cost` (see step 3
   above); and `recorded_checkpoint`, the value Claude Code itself
@@ -171,7 +173,20 @@ anything else.
 - **`check_context(project?, session_id?)`** — context-window token
   usage % from saved `/context` pastes.
 - **`check_subscription_usage(project?, session_id?)`** — subscription
-  session/week quota % from saved `/usage` pastes.
+  5-hour/7-day quota %: `live_quota` automatically from the statusline's
+  `rate_limits` (subscribers only, needs the current statusline script),
+  plus `latest_usage` from the latest saved `/usage` paste.
+- **`save_subscription_usage(usage_text?, project?, session_id?, segment_reset?, allow_duplicate_total?)`**
+  — the Subscription-side `save_cost`: saves a subscriber's `/usage`
+  paste as a `_usage_` sidecar (notional $ + quota %), same as the UI's
+  Spend tab in Subscription mode. With no `usage_text` it synthesizes the
+  capture from the statusline's live cost + `rate_limits`. Same
+  duplicate-total guard as `save_cost`.
+
+> In current Claude Code, `/cost` (and `/stats`) are aliases of `/usage` —
+> one screen. API users see the session cost block; subscribers see the
+> same block plus plan-quota bars. The parsers accept both the older
+> `Total cost:` and the current `Estimated cost:` label.
 
 All `check_*`/`save_cost` tools default to the most recently modified
 session (optionally narrowed to one `project`, the directory name from
@@ -183,13 +198,13 @@ guessing which one is "current."
 
 ## Custom commands (the `aibastion` plugin)
 
-Every tool above also exists as a `/aibastion:<name>` slash command, 1:1
-by name — you don't have to phrase a request in plain language for
-Claude Code to find the right tool, and the command's `argument-hint`
-shows you what it takes. One exception: `save_cost`'s command also
-calls `check_checkpoint_cost` internally when you run it with no
-argument, to auto-source a baseline from the live/checkpoint signal
-instead of asking you for a `/cost` paste (see its row below). This is
+The tools above are wrapped as `/aibastion:<name>` slash commands, so you
+don't have to phrase a request in plain language for Claude Code to find
+the right tool; each command's `argument-hint` shows what it takes. The
+cost commands are named by **billing mode × action** (save/read) rather
+than 1:1 by tool, because "which of the cost tools do I want" was the
+confusing part — each one calls whichever tools that cell needs (see the
+"Track your costs" table in `README.md`). This is
 a real **Claude Code plugin**, not a
 folder of loose command files: plain files in `~/.claude/commands/` are
 never namespaced (a file named `check_saved_cost.md` there is just
@@ -197,26 +212,31 @@ never namespaced (a file named `check_saved_cost.md` there is just
 guaranteed `aibastion:` prefix on every command requires shipping it as
 a plugin, where the plugin's own `name` field *is* the namespace.
 
-**Cost ($):**
+**API billing ($):**
 
-| Command                             | Same as tool                |
-| ------------------------------------ | ---------------------------- |
-| `/aibastion:check_saved_cost`        | `check_saved_cost`            |
-| `/aibastion:check_checkpoint_cost`   | `check_checkpoint_cost`       |
-| `/aibastion:check_total_cost`        | `check_total_cost`            |
-| `/aibastion:save_cost`               | `save_cost` (paste, or no argument to auto-save via `check_checkpoint_cost`) |
+| Command                    | Calls tool(s)                |
+| -------------------------- | ---------------------------- |
+| `/aibastion:api_save`      | `save_cost` (paste `/cost`, or no argument to auto-save via `check_checkpoint_cost`) |
+| `/aibastion:api_read`      | `check_checkpoint_cost` (live) + `check_saved_cost` (saved total) |
+
+**Subscription (quota % + notional $):**
+
+| Command                          | Calls tool(s)                |
+| -------------------------------- | ---------------------------- |
+| `/aibastion:subscription_save`   | `save_subscription_usage` (paste `/usage`, or no argument to auto-save from the live statusline quota) |
+| `/aibastion:subscription_read`   | `check_subscription_usage` (quota %) + `check_saved_cost` (`subscription_cost`) |
+
+**Project total:**
+
+| Command                          | Calls tool                   |
+| -------------------------------- | ---------------------------- |
+| `/aibastion:check_total_cost`    | `check_total_cost`           |
 
 **Context:**
 
 | Command                             | Same as tool                |
 | ------------------------------------ | ---------------------------- |
 | `/aibastion:check_context`           | `check_context`                |
-
-**Subscription usage:**
-
-| Command                             | Same as tool                |
-| ------------------------------------ | ---------------------------- |
-| `/aibastion:check_subscription_usage`| `check_subscription_usage`     |
 
 **Listing:**
 
@@ -227,8 +247,8 @@ a plugin, where the plugin's own `name` field *is* the namespace.
 
 The plugin's files live in [`aibastion-plugin/`](aibastion-plugin/):
 `.claude-plugin/plugin.json` (the manifest — `name: "aibastion"` is what
-makes the namespace `aibastion:`), `commands/*.md` (one file per row
-above), and its own `.mcp.json` registering the `aibaclaudeprompts`
+makes the namespace `aibastion:`), `commands/*.md` (one file per
+command above), and its own `.mcp.json` registering the `aibaclaudeprompts`
 server at `http://localhost:8765/mcp/mcp`. Installing the plugin
 therefore also registers the MCP server — step 2 above becomes optional
 once you've installed it.
@@ -238,17 +258,36 @@ everyone using [option 3](README.md#3--run-locally-from-source), since
 MCP itself only works against a locally-run backend anyway):
 
 ```sh
-cp -r aibaclaudeprompts/aibastion-plugin ~/.claude/skills/aibastion
+# macOS / Linux (run from the folder containing your clone)
+rm -rf ~/.claude/skills/aibastion          # drop an older copy, if any
+mkdir -p ~/.claude/skills
+ln -s "$PWD/aibaclaudeprompts/aibastion-plugin" ~/.claude/skills/aibastion
+```
+
+```powershell
+# Windows (PowerShell; a junction needs no admin rights)
+Remove-Item -Recurse -Force "$HOME\.claude\skills\aibastion" -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+New-Item -ItemType Junction -Path "$HOME\.claude\skills\aibastion" -Target "$PWD\aibaclaudeprompts\aibastion-plugin"
 ```
 
 This loads on the next Claude Code session (or run `/reload-plugins`
 now) as a personal-scope plugin named `aibastion@skills-dir` — no
 marketplace, no install step, no per-project trust prompt for its
 bundled MCP server (that trust gate only applies to project-scoped
-plugins). It's a plain directory copy, not a symlink, so if you pull
-changes to the commands in this repo later, re-run the `cp` (`claude
-plugin list` shows it as loaded; `claude plugin details
-aibastion@skills-dir` shows its component inventory).
+plugins). It's a link, not a copy, so a `git pull` that changes the
+commands takes effect after a restart or `/reload-plugins` — no
+re-install (`claude plugin list` shows it as loaded; `claude plugin
+details aibastion@skills-dir` shows its component inventory, which
+should list `api_read`, `api_save`, `subscription_read`,
+`subscription_save`, …).
+
+Earlier versions of this doc said `cp -r aibastion-plugin
+~/.claude/skills/aibastion`. That copy goes stale on every pull, and
+re-running the `cp` onto an existing folder nests a second copy inside
+it rather than replacing it — which is why an old install keeps showing
+the pre-rename commands (`/aibastion:check_saved_cost`,
+`/aibastion:save_cost`, …). The `rm -rf` line above clears it.
 
 **Install without a local clone** (e.g. you only run the Docker image
 and never checked this repo out):
@@ -262,7 +301,15 @@ This clones the repo into Claude Code's own plugin cache to read
 [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) at
 the repo root, which points at the `aibastion-plugin/` subdirectory —
 only that subdirectory (not the whole app) gets copied into the actual
-plugin install location.
+plugin install location. That copy doesn't follow the repo on its own —
+to pick up new or renamed commands:
+
+```sh
+claude plugin marketplace update aibaclaudeprompts
+claude plugin update aibastion@aibaclaudeprompts
+```
+
+then restart Claude Code.
 
 **If you already ran the manual `claude mcp add` command from step 2**
 before installing the plugin, you now have the `aibaclaudeprompts`
@@ -297,3 +344,10 @@ claude mcp remove aibaclaudeprompts --scope user
   `/reload-plugins` or start a new session — plugin components (other
   than a skill's own `SKILL.md`/command body) only pick up changes on
   reload, not live.
+- **Only the old command names show up** (`/aibastion:check_saved_cost`,
+  `/aibastion:save_cost`, … instead of `/aibastion:api_read` etc.). Your
+  plugin is a stale copy: either a `cp -r` into `~/.claude/skills/aibastion`
+  from before the rename (re-link it as shown above) or an outdated
+  marketplace install (`claude plugin marketplace update aibaclaudeprompts`
+  then `claude plugin update aibastion@aibaclaudeprompts`). Check with
+  `claude plugin details aibastion@skills-dir` (or `@aibaclaudeprompts`).

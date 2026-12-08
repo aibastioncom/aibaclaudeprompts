@@ -298,7 +298,49 @@ def _statusline_live_cost_for_session(session_id: str) -> Optional[dict]:
         return None
     return {
         "cost_usd": data.get("cost_usd"),
+        "rate_limits": data.get("rate_limits"),
         "updated_at": data.get("updated_at"),
+    }
+
+
+def _epoch_to_iso(v) -> Optional[str]:
+    from datetime import datetime, timezone
+
+    try:
+        return datetime.fromtimestamp(float(v), tz=timezone.utc).isoformat(timespec="seconds")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _statusline_live_quota_for_session(session_id: str) -> Optional[dict]:
+    """Live subscription plan quota for this session, from the
+    ``rate_limits`` object the statusline script copies out of Claude
+    Code's statusline JSON into ~/.claude/statusline-cost/<id>.json (see
+    STATUSLINE_NOTES.md). Claude Code only sends ``rate_limits`` to
+    claude.ai Pro/Max/Ultra subscribers (and gateway users with a spend
+    limit), and only after the session's first API response -- so this is
+    None for API billing, for statusline scripts older than the
+    rate_limits write-out, and for sessions that haven't rendered yet.
+    No paste needed: this is the automatic counterpart of /usage's
+    "Current session / Current week" bars."""
+    live = _statusline_live_cost_for_session(session_id)
+    rl = live.get("rate_limits") if live else None
+    if not isinstance(rl, dict):
+        return None
+
+    def window(key: str) -> Optional[dict]:
+        w = rl.get(key)
+        if not isinstance(w, dict):
+            return None
+        return {
+            "used_percentage": w.get("used_percentage"),
+            "resets_at": _epoch_to_iso(w.get("resets_at")),
+        }
+
+    return {
+        "five_hour": window("five_hour"),
+        "seven_day": window("seven_day"),
+        "updated_at": live.get("updated_at"),
     }
 
 
@@ -327,16 +369,20 @@ def _mcp_detect_process_restart(session: dict, checkpoint: Optional[dict]) -> bo
     return checkpoint["last_start_time"] != previous_start
 
 
-def _mcp_detect_duplicate_total(session: dict, new_total: Optional[float]) -> bool:
+def _mcp_detect_duplicate_total(
+    session: dict, new_total: Optional[float], kind: str = "cost"
+) -> bool:
     """True when new_total exactly matches the latest existing capture's
     parsed total -- a strong signal this is a stale/carried-over figure
     rather than a genuine fresh /cost reading (real cumulative spend
     essentially never lands on the identical cent twice). Guards against
     an agent (or human) re-saving an old total under the mistaken
-    impression it reflects current spend -- see _mcp_save_cost."""
+    impression it reflects current spend -- see _mcp_save_cost. kind is
+    the sidecar kind to compare against ("cost" or "usage" -- the latter
+    for _mcp_save_subscription_usage)."""
     if new_total is None:
         return False
-    latest = combined_mod._find_latest_sidecar(Path(session["file"]), "cost")
+    latest = combined_mod._find_latest_sidecar(Path(session["file"]), kind)
     if latest is None:
         return False
     prev_total = combined_mod.parse_total_from_cost_file(latest)
@@ -2171,6 +2217,7 @@ def get_usage(session_id: str) -> dict:
         "session_id": session_id,
         "latest": _sidecar_file_meta(latest) if latest else None,
         "latest_usage": latest_usage,
+        "live_quota": _statusline_live_quota_for_session(session_id),
         "total": total,
         "saved_files": saved_files,
     }
@@ -2355,8 +2402,13 @@ def _mcp_check_saved_cost(project: Optional[str] = None, session_id: Optional[st
     "current cost" tool. For the sum across every session in a project
     ("total cost"), use check_total_cost instead.
 
-    Consolidated total across every saved sidecar (segment-summed across
-    resets), the same figure the web UI shows. Reflects the last time
+    consolidated_cost: segment-summed total across every saved /cost
+    (API-mode) sidecar. subscription_cost: the same accounting over saved
+    subscription-mode /usage sidecars (notional $ -- a subscriber isn't
+    billed it). combined_cost: their sum, the "spend" figure the web UI
+    shows regardless of tracking mode. In current Claude Code /cost is an
+    alias of /usage, so which one a paste was saved as only reflects the
+    tracking mode it was saved under. Reflects the last time
     /cost was manually pasted (via this MCP server's save_cost tool or the
     UI) -- NOT live spend. See check_checkpoint_cost for Claude Code's own
     automatic checkpoint instead. If cost_stale is true here AND
@@ -2383,10 +2435,18 @@ def _mcp_check_saved_cost(project: Optional[str] = None, session_id: Optional[st
     """
     session = _resolve_target_session(project, session_id)
     cost = get_cost(session["session_id"])
+    usage_cost = _cumulative_usage_cost_for_session(session)
+    combined = (
+        None
+        if cost["total"] is None and usage_cost is None
+        else round((cost["total"] or 0.0) + (usage_cost or 0.0), 6)
+    )
     return {
         "session_id": session["session_id"],
         "session_name": session["session_name"],
         "consolidated_cost": cost["total"],
+        "subscription_cost": usage_cost,
+        "combined_cost": combined,
         "latest_capture": cost["latest"],
         "cost_stale": cost["cost_stale"],
     }
@@ -2561,6 +2621,113 @@ def _mcp_save_cost(
     )
 
 
+def _usage_text_from_live_statusline(session_id: str) -> Optional[str]:
+    """Synthesize a minimal subscriber /usage paste from the statusline's
+    live cost + rate_limits (see _statusline_live_quota_for_session), in
+    the exact shape usage_mod.parse_usage reads back. None unless the
+    statusline has delivered rate_limits for this session -- i.e. only
+    for subscribers with the current statusline script."""
+    live = _statusline_live_cost_for_session(session_id)
+    quota = _statusline_live_quota_for_session(session_id)
+    if not quota or not (quota["five_hour"] or quota["seven_day"]):
+        return None
+    lines = ["(auto-saved from the Claude Code statusline, not a /usage paste)"]
+    if live and live.get("cost_usd") is not None:
+        lines.append(f"Total cost: ${float(live['cost_usd']):.4f}")
+    for label, w in (
+        ("Current session", quota["five_hour"]),
+        ("Current week (all models)", quota["seven_day"]),
+    ):
+        if w and w.get("used_percentage") is not None:
+            lines += [
+                label,
+                f"  {float(w['used_percentage']):g}% used",
+                f"Resets {w.get('resets_at') or '<unknown>'}",
+            ]
+    return "\n".join(lines) + "\n"
+
+
+@mcp_server.tool(name="save_subscription_usage")
+@_mcp_tool_logger("save_subscription_usage")
+def _mcp_save_subscription_usage(
+    usage_text: str = "",
+    project: Optional[str] = None,
+    session_id: Optional[str] = None,
+    segment_reset: bool = False,
+    allow_duplicate_total: bool = False,
+) -> dict:
+    """Save a subscription-mode /usage capture for ONE session -- the
+    Subscription-side counterpart of save_cost (same as the web UI's
+    Spend tab in Subscription tracking mode). Writes a _usage_ sidecar:
+    notional $ (counted in check_saved_cost's subscription_cost) plus the
+    5-hour/7-day quota % (read by check_subscription_usage).
+
+    usage_text: raw output of /usage (alias /cost) just run in a
+    subscriber's Claude Code session. If empty, the capture is
+    synthesized from the statusline's live cost + rate_limits instead
+    (needs a subscription and the current statusline script); raises 400
+    if there's no live quota yet -- then ask the user to run /usage and
+    paste it. NEVER pass fabricated or carried-over text.
+
+    segment_reset / allow_duplicate_total behave as in save_cost: the
+    first marks a fresh segment (resumed session); the second overrides
+    the refusal to save a total identical to the latest /usage capture's.
+    No process-restart auto-detection here (that relies on the cost
+    sidecar's Process Start header).
+
+    project/session_id resolve the target the same way check_saved_cost
+    does; reuse a session_id you already resolved in this conversation.
+    """
+    session = _resolve_target_session(project, session_id)
+    source = "paste"
+    text = _repair_mojibake(usage_text or "")
+    if not text.strip():
+        text = _usage_text_from_live_statusline(session["session_id"]) or ""
+        source = "live_statusline"
+        if not text:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No usage_text given and no live subscription quota from the "
+                    "statusline for this session (API billing, no statusline "
+                    "rate_limits yet, or an old statusline script). Run /usage "
+                    "and pass its output as usage_text."
+                ),
+            )
+
+    parsed = usage_mod.parse_usage(text)
+    if parsed is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Doesn't look like /usage output -- no cost line or quota section found.",
+        )
+    total_str = parsed.get("total_cost")
+    total = float(total_str.replace(",", "")) if total_str else None
+    if (
+        not segment_reset
+        and not allow_duplicate_total
+        and _mcp_detect_duplicate_total(session, total, kind="usage")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Refusing to save: ${total} exactly matches the latest /usage "
+                "capture's total -- looks stale/carried-over. Pass "
+                "allow_duplicate_total=true only if spend genuinely hasn't changed."
+            ),
+        )
+
+    result = save_usage(
+        session["session_id"], PasteBody(text=text, segment_reset=segment_reset)
+    )
+    return {
+        "session_id": session["session_id"],
+        "session_name": session["session_name"],
+        "source": source,
+        **result,
+    }
+
+
 @mcp_server.tool(name="list_projects")
 @_mcp_tool_logger("list_projects")
 def _mcp_list_projects() -> list[dict]:
@@ -2617,10 +2784,22 @@ def _mcp_check_context(project: Optional[str] = None, session_id: Optional[str] 
 @mcp_server.tool(name="check_subscription_usage")
 @_mcp_tool_logger("check_subscription_usage")
 def _mcp_check_subscription_usage(project: Optional[str] = None, session_id: Optional[str] = None) -> dict:
-    """Subscription plan quota % (session/week) from saved /usage pastes
-    -- the actual "usage" concept in this repo, distinct from $ cost. Same
-    payload as GET /sessions/{id}/usage. project/session_id resolve the
-    target the same way check_saved_cost does."""
+    """Subscription plan quota % (5-hour session / 7-day week) -- the
+    actual "usage" concept in this repo, distinct from $ cost (use the
+    check_*_cost tools for $, including subscribers' notional $).
+
+    Two sources, most-live-first:
+    - live_quota: automatic, from Claude Code's statusline rate_limits
+      (five_hour / seven_day used_percentage + resets_at), written by the
+      statusline script after every assistant message. Only present for
+      Pro/Max/Ultra subscribers whose statusline script has the
+      rate_limits write-out -- see STATUSLINE_NOTES.md. Prefer it.
+    - latest_usage: point-in-time quota from the latest saved /usage paste
+      (plus the rest of GET /sessions/{id}/usage's payload).
+
+    If both are null, say so and suggest running /usage and saving it, or
+    installing the current statusline script. project/session_id resolve
+    the target the same way check_saved_cost does."""
     session = _resolve_target_session(project, session_id)
     return get_usage(session["session_id"])
 

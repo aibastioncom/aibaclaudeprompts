@@ -244,6 +244,30 @@ fields; prefer them over `recorded_checkpoint` when both are present. Both
 degrade gracefully to `None` (no statusline script installed yet, or a
 session the statusline hasn't rendered for yet).
 
+**`/cost` is an alias of `/usage` in current Claude Code (2.1.3xx) —
+the API/Subscription split is about billing, not commands.** It's one
+screen: API users get the session cost block, subscribers get the same
+block plus plan-quota bars ("Current session"/"Current week"). The cost
+line is labelled `Total cost:` in older builds and `Estimated cost:` in
+current docs; `cost_mod.COST_LINE_RE` and the combined script's
+`RAW_COST_RE` accept both, as does the frontend `classifyPaste`, which
+routes a paste by the presence of the quota block. The tracking mode
+(`~/.claude/aibaclaudeprompts.json`) only picks which sidecar kind a
+paste is saved as; `check_saved_cost` reports `consolidated_cost` (cost
+sidecars), `subscription_cost` (usage sidecars) and `combined_cost`.
+Subscription quota also arrives automatically: the statusline scripts
+copy Claude Code's `rate_limits` (subscribers only, after the first API
+response) into the same `statusline-cost/<id>.json`, read back by
+`_statusline_live_quota_for_session` as `live_quota` on
+`GET /sessions/{id}/usage` and `check_subscription_usage`. Saving a
+subscription capture from Claude Code is `save_subscription_usage`
+(`/aibastion:subscription_save`) — `save_cost` only ever writes
+cost sidecars. With no paste it synthesizes the capture from that live
+statusline data (`_usage_text_from_live_statusline`);
+`_mcp_detect_duplicate_total(..., kind="usage")` guards it like
+`save_cost`. It's a "usage"-named tool because it writes the usage
+sidecar, consistent with the cost/usage naming split above.
+
 **`check_total_cost` sums `check_saved_cost`'s per-session accounting
 across a whole project — the "total cost" tool, as opposed to
 `check_saved_cost`/`check_checkpoint_cost`/`live_cost`'s single-session
@@ -295,8 +319,19 @@ at `./aibastion-plugin`, not `./`, for the same "don't cache-copy the
 whole app" reason. Each command file's `allowed-tools` frontmatter uses
 the scoped MCP tool name format `mcp__plugin_aibastion_aibaclaudeprompts__<tool>`
 (plugin name + the `.mcp.json` server key `aibaclaudeprompts`, per
-Claude Code's plugin-MCP-tool-naming convention) to pre-approve its one
-matching tool without widening `allowed-tools` to every tool.
+Claude Code's plugin-MCP-tool-naming convention) to pre-approve exactly
+the tools it calls without widening `allowed-tools` to every tool.
+
+**Cost slash commands are named billing-mode × action, not 1:1 by tool.**
+Users found six overlapping cost/usage command names confusing, so the
+plugin exposes a 2×2 grid instead — `api_save` (→ `save_cost`),
+`api_read` (→ `check_checkpoint_cost` + `check_saved_cost`),
+`subscription_save` (→ `save_subscription_usage`), `subscription_read`
+(→ `check_subscription_usage` + `check_saved_cost`) — mirrored by the
+"Track your costs" table in `README.md`. The MCP *tool* names are
+unchanged (plain-language MCP use still sees them). Keep the README
+table, MCP.md's command tables and the command files in sync; don't add
+new cost commands outside that grid without a reason.
 
 ## Supported platforms
 
