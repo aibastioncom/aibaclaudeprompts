@@ -1,5 +1,6 @@
 # Claude Code status line (Windows).
 # Shows: cwd | model name | context-usage progress bar | session cost
+#        [| 5h N% · 7d N% plan quota -- subscribers only]
 #
 # Setup:
 #   Copy-Item scripts\statusline-command.ps1 "$HOME\.claude\statusline-command.ps1"
@@ -55,20 +56,33 @@ if ($null -ne $cost) {
     $extra = " | `$" + ("{0:F2}" -f [double]$cost)
 }
 
+# Subscription plan quota (Pro/Max/Ultra only; absent for API billing and
+# before the session's first API response). Epoch-second resets_at.
+$rateLimits = Get-Prop $data @('rate_limits')
+$five = Get-Prop $data @('rate_limits', 'five_hour', 'used_percentage')
+$seven = Get-Prop $data @('rate_limits', 'seven_day', 'used_percentage')
+function Format-Pct($v) { if ($null -ne $v) { "{0:F0}%" -f [double]$v } else { "?" } }
+if ($null -ne $five -or $null -ne $seven) {
+    $extra += " | 5h $(Format-Pct $five) " + [char]0x00B7 + " 7d $(Format-Pct $seven)"
+}
+
 # Side effect consumed by aibaclaudeprompts' MCP check_checkpoint_cost tool
 # (live_cost field) -- see ../STATUSLINE_NOTES.md. This is the only place
 # Claude Code's live in-process cost ever lands on disk; it's otherwise
 # only checkpointed to ~/.claude.json at session end/backgrounding.
+# rate_limits (subscribers only) rides along for check_subscription_usage's
+# live_quota field -- null when Claude Code didn't send it.
 $sessionId = Get-Prop $data @('session_id')
-if ($sessionId -and $null -ne $cost) {
+if ($sessionId -and ($null -ne $cost -or $null -ne $rateLimits)) {
     $costDir = Join-Path $HOME ".claude\statusline-cost"
     New-Item -ItemType Directory -Force -Path $costDir | Out-Null
     $updatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $payload = [ordered]@{
         session_id = $sessionId
-        cost_usd   = [double]$cost
-        updated_at = $updatedAt
-    } | ConvertTo-Json -Compress
+        cost_usd    = if ($null -ne $cost) { [double]$cost } else { $null }
+        rate_limits = $rateLimits
+        updated_at  = $updatedAt
+    } | ConvertTo-Json -Compress -Depth 5
     $tmp = Join-Path $costDir ".$sessionId.json.tmp"
     $final = Join-Path $costDir "$sessionId.json"
     Set-Content -Path $tmp -Value $payload -NoNewline -Encoding utf8

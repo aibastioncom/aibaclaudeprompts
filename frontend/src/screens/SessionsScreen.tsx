@@ -15,6 +15,7 @@ import { ReportConfigModal } from '../components/ReportConfigModal';
 import { ToastKind } from '../components/Toast';
 import { api, Project, Session } from '../api';
 import { copyToClipboard } from '../clipboard';
+import { SessionLinkPill, sessionLinks } from '../components/SessionLinkPill';
 
 type Props = {
   project: Project;
@@ -227,6 +228,19 @@ export function SessionsScreen({ project, onPick, notify }: Props) {
                     >
                       {item.session_name}
                     </Text>
+                    {sessionLinks(item).map((l) => {
+                      const target = sessions?.find((x) => x.session_id === l.id);
+                      return (
+                        <SessionLinkPill
+                          key={l.kind}
+                          label={l.label}
+                          onPress={target ? () => onPick(target) : undefined}
+                        />
+                      );
+                    })}
+                    {item.is_stub && (item.shares_cost_with?.length ?? 0) > 0 && (
+                      <SessionLinkPill label="title-only stub" />
+                    )}
                   </View>
                   <Text style={styles.id}>{item.session_id}</Text>
                 </View>
@@ -263,11 +277,13 @@ export function SessionsScreen({ project, onPick, notify }: Props) {
                           </Text>
                         )}
                         <Text style={styles.costLabel}>
-                          {item.cost_missing
-                            ? 'no cost'
-                            : item.cost_stale
-                              ? 'stale cost'
-                              : 'total'}
+                          {item.cost_counted_in
+                            ? `counted in ${item.cost_counted_in.slice(0, 8)}`
+                            : item.cost_missing
+                              ? 'no cost'
+                              : item.cost_stale
+                                ? 'stale cost'
+                                : 'total'}
                         </Text>
                       </View>
                       <Text

@@ -82,6 +82,19 @@ snapshots and permission-mode/local-command events — so it had no
 reliable correlation to a fresh process and was removed. Claude Code
 writes no explicit resume marker.)
 
+**Sessions sharing a name share one sidecar set — count it once.**
+Sidecars are keyed by sanitized session *name*, not id, so when Claude
+Code continues a session under a new id (parent gets a
+`{"type":"continued-in","continuedInSessionId":…}` record; the child
+copies history and keeps the custom title) or leaves a title-only stub
+`.jsonl`, every same-named session reads the *same* cost/usage files.
+`_cost_groups` picks one owner per name group (has messages, newest
+mtime); `_project_cost_rollup` sums owners only, and
+`_annotate_session_links` (sessions list, export, report) blanks
+`cost`/`usage` on the rest and sets `cost_counted_in`, plus
+`continued_in`/`continued_from`/`is_stub` for the UI badges. Any new
+cost aggregation over a project's sessions must go through one of these.
+
 **Stale-cost detection compares prompt counts, not file mtimes.** A
 session is flagged `cost_stale` when more than **1** user prompt
 (`type:"user"` in the .jsonl, content not starting with `<`, ISO
@@ -91,7 +104,11 @@ allowed; two or more means real work happened after the `/cost`
 capture so the saved total is out of date. The count comes from
 `_count_user_prompts_after(jsonl, after_ts)` in `backend/app.py` —
 reuse it instead of writing a new walker. The threshold `> 1` is a
-hardcoded magic number with a comment at the use site.
+hardcoded magic number with a comment at the use site. "Latest
+cost sidecar" means the newer of the latest `_cost_` and `_usage_`
+sidecar (`_compute_cost_staleness`), so a subscription-only session
+with a fresh `/usage` capture isn't flagged `cost_missing` — the
+check is mode-agnostic, matching the merged cost box in the UI.
 
 **The cost sidecar's save-time prefers content, but only when the ISO
 is TZ-aware.** `_cost_saved_at(cost_file)` parses the `Saved at: <ISO>`
@@ -244,6 +261,30 @@ fields; prefer them over `recorded_checkpoint` when both are present. Both
 degrade gracefully to `None` (no statusline script installed yet, or a
 session the statusline hasn't rendered for yet).
 
+**`/cost` is an alias of `/usage` in current Claude Code (2.1.3xx) —
+the API/Subscription split is about billing, not commands.** It's one
+screen: API users get the session cost block, subscribers get the same
+block plus plan-quota bars ("Current session"/"Current week"). The cost
+line is labelled `Total cost:` in older builds and `Estimated cost:` in
+current docs; `cost_mod.COST_LINE_RE` and the combined script's
+`RAW_COST_RE` accept both, as does the frontend `classifyPaste`, which
+routes a paste by the presence of the quota block. The tracking mode
+(`~/.claude/aibaclaudeprompts.json`) only picks which sidecar kind a
+paste is saved as; `check_saved_cost` reports `consolidated_cost` (cost
+sidecars), `subscription_cost` (usage sidecars) and `combined_cost`.
+Subscription quota also arrives automatically: the statusline scripts
+copy Claude Code's `rate_limits` (subscribers only, after the first API
+response) into the same `statusline-cost/<id>.json`, read back by
+`_statusline_live_quota_for_session` as `live_quota` on
+`GET /sessions/{id}/usage` and `check_subscription_usage`. Saving a
+subscription capture from Claude Code is `save_subscription_usage`
+(`/aibastion:subscription_save`) — `save_cost` only ever writes
+cost sidecars. With no paste it synthesizes the capture from that live
+statusline data (`_usage_text_from_live_statusline`);
+`_mcp_detect_duplicate_total(..., kind="usage")` guards it like
+`save_cost`. It's a "usage"-named tool because it writes the usage
+sidecar, consistent with the cost/usage naming split above.
+
 **`check_total_cost` sums `check_saved_cost`'s per-session accounting
 across a whole project — the "total cost" tool, as opposed to
 `check_saved_cost`/`check_checkpoint_cost`/`live_cost`'s single-session
@@ -295,8 +336,19 @@ at `./aibastion-plugin`, not `./`, for the same "don't cache-copy the
 whole app" reason. Each command file's `allowed-tools` frontmatter uses
 the scoped MCP tool name format `mcp__plugin_aibastion_aibaclaudeprompts__<tool>`
 (plugin name + the `.mcp.json` server key `aibaclaudeprompts`, per
-Claude Code's plugin-MCP-tool-naming convention) to pre-approve its one
-matching tool without widening `allowed-tools` to every tool.
+Claude Code's plugin-MCP-tool-naming convention) to pre-approve exactly
+the tools it calls without widening `allowed-tools` to every tool.
+
+**Cost slash commands are named billing-mode × action, not 1:1 by tool.**
+Users found six overlapping cost/usage command names confusing, so the
+plugin exposes a 2×2 grid instead — `api_save` (→ `save_cost`),
+`api_read` (→ `check_checkpoint_cost` + `check_saved_cost`),
+`subscription_save` (→ `save_subscription_usage`), `subscription_read`
+(→ `check_subscription_usage` + `check_saved_cost`) — mirrored by the
+"Track your costs" table in `README.md`. The MCP *tool* names are
+unchanged (plain-language MCP use still sees them). Keep the README
+table, MCP.md's command tables and the command files in sync; don't add
+new cost commands outside that grid without a reason.
 
 ## Supported platforms
 

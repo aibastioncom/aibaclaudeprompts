@@ -1,8 +1,10 @@
 ---
-description: Save the current $ cost for a session -- paste /cost output, or leave empty to auto-save from Claude Code's own live/checkpoint signal.
+description: API billing -- SAVE the current $ cost of a session. Paste /cost (or /usage) output, or leave empty to auto-save from the live statusline/checkpoint.
 argument-hint: "[paste of /cost output]"
 allowed-tools: mcp__plugin_aibastion_aibaclaudeprompts__save_cost, mcp__plugin_aibastion_aibaclaudeprompts__check_checkpoint_cost
 ---
+
+Use this on **API (pay-as-you-go) billing**. On a Pro/Max subscription use `/aibastion:subscription_save` instead.
 
 Everything after this command, if any, is a pasted `/cost` output: $ARGUMENTS
 

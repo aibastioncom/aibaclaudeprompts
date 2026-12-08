@@ -43,6 +43,14 @@ export type Session = {
   mtime?: number;
   // Latest /usage snapshot — foregrounded in subscription mode.
   usage?: SessionUsage | null;
+  // Fork / duplicate links (backend _annotate_session_links). Sessions that
+  // share a name share the same cost sidecars; only one carries the cost,
+  // the others point at it via cost_counted_in and have cost/usage = null.
+  continued_in?: string | null;
+  continued_from?: string | null;
+  is_stub?: boolean;
+  shares_cost_with?: string[];
+  cost_counted_in?: string | null;
 };
 
 export type NameCount = { name: string; count: number };
@@ -127,6 +135,12 @@ export type CombinedSession = {
 // dollar cost (the /cost flow); 'subscription' = Pro/Max rate-limit quota
 // (the /usage flow).
 export type TrackingMode = 'api' | 'subscription';
+export type LiveQuotaWindow = { used_percentage: number | null; resets_at: string | null };
+export type LiveQuota = {
+  five_hour: LiveQuotaWindow | null;
+  seven_day: LiveQuotaWindow | null;
+  updated_at: string | null;
+};
 export type Settings = { tracking_mode: TrackingMode };
 
 // "Generate report" config — matches ReportConfigBody in backend/app.py.
@@ -280,6 +294,9 @@ export const api = {
       session_id: string;
       latest: FileMeta | null;
       latest_usage: UsageInfo | null;
+      // Automatic quota from the statusline's rate_limits (subscribers
+      // only, needs the current scripts/statusline-command.*). null otherwise.
+      live_quota: LiveQuota | null;
       // Cumulative notional cost across all /usage captures — same
       // delta/reset accounting as /cost's `total`.
       total: number | null;
