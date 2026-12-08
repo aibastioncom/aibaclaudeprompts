@@ -82,6 +82,19 @@ snapshots and permission-mode/local-command events — so it had no
 reliable correlation to a fresh process and was removed. Claude Code
 writes no explicit resume marker.)
 
+**Sessions sharing a name share one sidecar set — count it once.**
+Sidecars are keyed by sanitized session *name*, not id, so when Claude
+Code continues a session under a new id (parent gets a
+`{"type":"continued-in","continuedInSessionId":…}` record; the child
+copies history and keeps the custom title) or leaves a title-only stub
+`.jsonl`, every same-named session reads the *same* cost/usage files.
+`_cost_groups` picks one owner per name group (has messages, newest
+mtime); `_project_cost_rollup` sums owners only, and
+`_annotate_session_links` (sessions list, export, report) blanks
+`cost`/`usage` on the rest and sets `cost_counted_in`, plus
+`continued_in`/`continued_from`/`is_stub` for the UI badges. Any new
+cost aggregation over a project's sessions must go through one of these.
+
 **Stale-cost detection compares prompt counts, not file mtimes.** A
 session is flagged `cost_stale` when more than **1** user prompt
 (`type:"user"` in the .jsonl, content not starting with `<`, ISO

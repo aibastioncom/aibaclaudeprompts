@@ -206,7 +206,17 @@ function AppInner() {
         )}
 
         {view.name === 'detail' && (
-          <SessionDetailScreen session={view.session} notify={notify} />
+          <SessionDetailScreen
+            // Remount on session change (fork links jump detail → detail)
+            // so per-session tab state doesn't leak across sessions.
+            key={view.session.session_id}
+            session={view.session}
+            notify={notify}
+            projectName={view.project.name}
+            onOpenSession={(s) =>
+              navigate({ name: 'detail', project: view.project, session: s })
+            }
+          />
         )}
       </View>
 

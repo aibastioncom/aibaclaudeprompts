@@ -43,6 +43,14 @@ export type Session = {
   mtime?: number;
   // Latest /usage snapshot — foregrounded in subscription mode.
   usage?: SessionUsage | null;
+  // Fork / duplicate links (backend _annotate_session_links). Sessions that
+  // share a name share the same cost sidecars; only one carries the cost,
+  // the others point at it via cost_counted_in and have cost/usage = null.
+  continued_in?: string | null;
+  continued_from?: string | null;
+  is_stub?: boolean;
+  shares_cost_with?: string[];
+  cost_counted_in?: string | null;
 };
 
 export type NameCount = { name: string; count: number };

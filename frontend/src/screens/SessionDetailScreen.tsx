@@ -15,6 +15,7 @@ import { Button } from '../components/Button';
 import { Stat, StatRow } from '../components/Stat';
 import { FilePathLink } from '../components/FileContentModal';
 import { ReportButton } from '../components/ReportButton';
+import { SessionLinkPill } from '../components/SessionLinkPill';
 import {
   api,
   CombinedSession,
@@ -39,6 +40,10 @@ type Notify = (kind: ToastKind, text: string) => void;
 type Props = {
   session: Session;
   notify: Notify;
+  // Project dirname, used to look up fork/linked sessions (ForkCard).
+  projectName: string;
+  // Navigate to another session of the same project (fork links).
+  onOpenSession: (s: Session) => void;
 };
 
 // A single 'spend' tab covers both /cost and /usage — they're accounted
@@ -48,7 +53,7 @@ type Tab = 'overview' | 'prompts' | 'spend' | 'context' | 'export';
 
 const NO_NAME_SENTINEL = '<no session name>';
 
-export function SessionDetailScreen({ session, notify }: Props) {
+export function SessionDetailScreen({ session, notify, projectName, onOpenSession }: Props) {
   const { trackingMode } = useSettings();
   const [tab, setTab] = useState<Tab>('overview');
   const [combined, setCombined] = useState<CombinedSession | null>(null);
@@ -138,6 +143,7 @@ export function SessionDetailScreen({ session, notify }: Props) {
       >
         <Tabs current={tab} onPick={setTab} />
       </Card>
+      <ForkCard session={session} projectName={projectName} onOpenSession={onOpenSession} />
 
       {tab === 'overview' && (
         <OverviewTab
@@ -497,6 +503,126 @@ function OverviewTab({
         </Card>
       )}
     </>
+  );
+}
+
+// Fork / shared-cost info for one session. Claude Code can continue a
+// session under a new id (the fork keeps the name and copies history), or
+// leave a title-only stub; same-named sessions share one cost sidecar set,
+// counted once on the owner (backend _annotate_session_links). Fetches the
+// project's session list so the links carry names and fresh fields, and
+// renders nothing for an ordinary, unlinked session.
+function ForkCard({
+  session,
+  projectName,
+  onOpenSession,
+}: {
+  session: Session;
+  projectName: string;
+  onOpenSession: (s: Session) => void;
+}) {
+  const [all, setAll] = useState<Session[] | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .sessions(projectName)
+      .then((list) => alive && setAll(list))
+      .catch(() => alive && setAll(null));
+    return () => {
+      alive = false;
+    };
+  }, [projectName, session.session_id]);
+
+  // Prefer the freshly fetched entry (it may have been forked since the
+  // list that opened this view was loaded).
+  const self = all?.find((x) => x.session_id === session.session_id) ?? session;
+  const byId = (id: string | null | undefined) =>
+    id ? all?.find((x) => x.session_id === id) ?? null : null;
+  const parent = byId(self.continued_from);
+  const child = byId(self.continued_in);
+  const owner = byId(self.cost_counted_in);
+  const sharing = (self.shares_cost_with ?? []).map(byId).filter(Boolean) as Session[];
+
+  if (!self.continued_from && !self.continued_in && !self.cost_counted_in && sharing.length === 0) {
+    return null;
+  }
+
+  const label = (s: Session) =>
+    `${s.session_name} · ${s.session_id.slice(0, 8)}${s.is_stub ? ' (stub)' : ''}`;
+
+  return (
+    <Card title="Forked session" subtitle="Same conversation under more than one session ID">
+      {self.continued_in && (
+        <View style={styles.forkRow}>
+          <Text style={styles.forkText}>
+            ⑂ This session was continued in a new session. Newer work is there.
+          </Text>
+          {child ? (
+            <Button
+              label={`Open continuation: ${label(child)} →`}
+              size="sm"
+              onPress={() => onOpenSession(child)}
+            />
+          ) : (
+            <Text style={styles.forkId}>{self.continued_in}</Text>
+          )}
+        </View>
+      )}
+      {self.continued_from && (
+        <View style={styles.forkRow}>
+          <Text style={styles.forkText}>
+            ⑂ This session is a fork of an earlier session. Its history up to the fork was
+            copied from there.
+          </Text>
+          {parent ? (
+            <Button
+              label={`← Open original: ${label(parent)}`}
+              size="sm"
+              variant="secondary"
+              onPress={() => onOpenSession(parent)}
+            />
+          ) : (
+            <Text style={styles.forkId}>{self.continued_from}</Text>
+          )}
+        </View>
+      )}
+      {self.cost_counted_in ? (
+        <View style={styles.forkRow}>
+          <Text style={styles.forkText}>
+            $ This session shares its saved /cost captures with another session (same name). The
+            spend shown here is that shared figure. It is counted once in the project total, on
+            the other session, not added again here.
+          </Text>
+          {owner && self.cost_counted_in !== self.continued_in && (
+            <Button
+              label={`Open cost owner: ${label(owner)} →`}
+              size="sm"
+              variant="secondary"
+              onPress={() => onOpenSession(owner)}
+            />
+          )}
+        </View>
+      ) : (
+        sharing.length > 0 && (
+          <View style={styles.forkRow}>
+            <Text style={styles.forkText}>
+              $ Project totals count this session's spend once. These other sessions share the
+              same name, so they read the same /cost captures:
+            </Text>
+            <View style={styles.forkLinks}>
+              {sharing.map((s) => (
+                <SessionLinkPill
+                  key={s.session_id}
+                  label={label(s)}
+                  onPress={() => onOpenSession(s)}
+                />
+              ))}
+            </View>
+          </View>
+        )
+      )}
+    </Card>
   );
 }
 
@@ -1793,6 +1919,10 @@ const styles = StyleSheet.create({
   kvRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 4, gap: theme.spacing.lg } as any,
   kvKey: { color: theme.colors.textDim, fontSize: 12, width: 130 },
   kvVal: { color: theme.colors.text, fontSize: 13, flex: 1 },
+  forkRow: { gap: theme.spacing.sm, marginBottom: theme.spacing.md, alignItems: 'flex-start' } as any,
+  forkText: { color: theme.colors.text, fontSize: 13, lineHeight: 19 },
+  forkId: { color: theme.colors.textDim, fontFamily: theme.font.mono, fontSize: 12 },
+  forkLinks: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm } as any,
 
   promptRow: {
     flexDirection: 'row',

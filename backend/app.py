@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import functools
+import json
 import logging
 import os
 import re
@@ -724,7 +725,12 @@ def _project_cost_rollup(p: Path) -> dict:
     any_cost = False
     usage_total = 0.0
     any_usage = False
+    # Sessions sharing a name (forks / title stubs) read the same sidecar
+    # set — count it once, via the group owner. See _cost_groups.
+    owner_of = _cost_groups(sessions)
     for s in sessions:
+        if owner_of[s["session_id"]] != s["session_id"]:
+            continue
         # Per-session cost is segment-summed across ALL its cost
         # sidecars (delta within a continuous run, full raw after a
         # reset), not just the latest raw value — see
@@ -798,13 +804,120 @@ def _enrich_session(s: dict) -> dict:
     return s
 
 
+def _scan_session_links(jsonl_path: Path) -> dict:
+    """Cheap one-pass scan of a session .jsonl for fork/stub signals.
+
+    - ``continued_in``: Claude Code appends a ``{"type":"continued-in",
+      "continuedInSessionId": <child>}`` record to a session when it is
+      continued under a new id (fork/resume). The child copies the parent's
+      history and keeps its custom title.
+    - ``has_messages``: False for "title stubs" — tiny .jsonl files holding
+      only ``custom-title``/``ai-title``/``mode`` records and no user or
+      assistant message (left behind by resume/rename).
+    Substring pre-checks keep this from JSON-parsing every line."""
+    continued_in: Optional[str] = None
+    has_messages = False
+    try:
+        with jsonl_path.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if not has_messages and (
+                    '"type":"user"' in line or '"type":"assistant"' in line
+                ):
+                    has_messages = True
+                if '"continued-in"' in line:
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if obj.get("type") == "continued-in" and obj.get("continuedInSessionId"):
+                        continued_in = obj["continuedInSessionId"]
+    except OSError:
+        pass
+    return {"continued_in": continued_in, "has_messages": has_messages}
+
+
+def _cost_groups(sessions: list[dict]) -> dict[str, str]:
+    """Map every session id in ONE project to the id of its cost-group owner.
+
+    Cost/usage sidecars are keyed by sanitized session *name*, not id
+    (``<name>_cost_<ts>.txt``), so every session sharing a name reads the
+    exact same sidecar set. That happens whenever Claude Code continues a
+    session under a new id (the fork keeps the custom title) or leaves a
+    title-only stub behind. Summing each session's cost would count the same
+    captures once per member, so exactly one member — the owner — carries the
+    cost; the rest are reported as ``cost_counted_in`` the owner.
+
+    Owner = a member with real messages (stubs never own) and the newest
+    .jsonl mtime (the tip of a fork chain, where /cost gets saved)."""
+    groups: dict[str, list[dict]] = {}
+    for s in sessions:
+        groups.setdefault(finder.sanitize_filename(s["session_name"]), []).append(s)
+    owner_of: dict[str, str] = {}
+    for members in groups.values():
+        if len(members) == 1:
+            owner_of[members[0]["session_id"]] = members[0]["session_id"]
+            continue
+
+        def rank(s: dict) -> tuple:
+            p = Path(s["file"])
+            try:
+                mtime = p.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            return (_scan_session_links(p)["has_messages"], mtime)
+
+        owner = max(members, key=rank)["session_id"]
+        for s in members:
+            owner_of[s["session_id"]] = owner
+    return owner_of
+
+
+def _annotate_session_links(sessions: list[dict]) -> list[dict]:
+    """Add fork/duplicate fields to already-enriched sessions of ONE project
+    and blank the cost of non-owner group members so every sum over the
+    list (sessions screen total, export, report, /projects) counts a shared
+    sidecar set once. Fields added to every session:
+
+    - ``continued_in`` / ``continued_from``: fork chain links (session ids)
+      from Claude Code's ``continued-in`` record.
+    - ``is_stub``: title-only .jsonl with no messages.
+    - ``shares_cost_with``: other session ids reading the same sidecars.
+    - ``cost_counted_in``: owner id when this session's cost is counted
+      there instead (its own ``cost``/``usage`` are then None and its
+      stale/missing warnings are cleared — the owner carries them)."""
+    owner_of = _cost_groups(sessions)
+    members_of: dict[str, list[str]] = {}
+    for sid, owner in owner_of.items():
+        members_of.setdefault(owner, []).append(sid)
+    links = {s["session_id"]: _scan_session_links(Path(s["file"])) for s in sessions}
+    continued_from = {
+        child: parent
+        for parent, info in links.items()
+        if (child := info["continued_in"])
+    }
+    for s in sessions:
+        sid = s["session_id"]
+        owner = owner_of[sid]
+        s["continued_in"] = links[sid]["continued_in"]
+        s["continued_from"] = continued_from.get(sid)
+        s["is_stub"] = not links[sid]["has_messages"]
+        s["shares_cost_with"] = [m for m in members_of[owner] if m != sid]
+        s["cost_counted_in"] = owner if owner != sid else None
+        if owner != sid:
+            s["cost"] = None
+            s["usage"] = None
+            s["cost_stale"] = False
+            s["cost_missing"] = False
+    return sessions
+
+
 @app.get("/projects/{project_name}/sessions")
 def list_sessions(project_name: str) -> list[dict]:
     project = _project_by_name(project_name)
     sessions = finder.get_sessions(project)
     for s in sessions:
         _enrich_session(s)
-    return sessions
+    return _annotate_session_links(sessions)
 
 
 _EXPORT_HEADERS = [
@@ -817,6 +930,7 @@ _EXPORT_HEADERS = [
     "Usage Cost ($)",
     "Usage Session %",
     "Usage Week %",
+    "Cost Counted In",
 ]
 
 
@@ -829,8 +943,11 @@ def _export_session_rows() -> list[list]:
     rows = []
     for project in finder.get_projects():
         display = finder.project_display_name(project)
-        for s in finder.get_sessions(project):
+        project_sessions = finder.get_sessions(project)
+        for s in project_sessions:
             _enrich_session(s)
+        _annotate_session_links(project_sessions)
+        for s in project_sessions:
             usage = s.get("usage") or {}
             mtime = s.get("mtime")
             modified = (
@@ -849,6 +966,9 @@ def _export_session_rows() -> list[list]:
                     usage.get("total_cost"),
                     usage.get("session_percent"),
                     usage.get("week_percent"),
+                    # Fork/stub sharing a name with another session: its
+                    # cost is counted on that session's row instead.
+                    s.get("cost_counted_in") or "",
                 ]
             )
     return rows
@@ -1087,8 +1207,13 @@ def _collect_report_sessions(
     projects = _select_report_projects(project_names)
     out_sessions = []
     for project in projects:
-        for s in finder.get_sessions(project):
+        project_sessions = finder.get_sessions(project)
+        for s in project_sessions:
             _enrich_session(s)
+        # Blank shared-sidecar duplicates so the report totals count each
+        # fork group once (see _annotate_session_links).
+        _annotate_session_links(project_sessions)
+        for s in project_sessions:
             mtime = s.get("mtime") or 0.0
             if from_ts is not None and mtime < from_ts:
                 continue
