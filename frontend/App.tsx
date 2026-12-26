@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { Linking, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
 
-import { applyTheme, loadThemeMode, saveThemeMode, theme, ThemeMode } from './src/theme';
+import { applyTheme, loadThemeMode, saveThemeMode, theme, ThemeMode, ThemeModeContext } from './src/theme';
 import { Header } from './src/components/Header';
 import { Toast, ToastKind, ToastState } from './src/components/Toast';
 import { Button } from './src/components/Button';
@@ -13,6 +13,7 @@ import { SessionDetailScreen } from './src/screens/SessionDetailScreen';
 
 import { api, Project, Session, VERSION } from './src/api';
 import { SettingsProvider } from './src/settings';
+import './src/theme.css';
 
 type ViewState =
   | { name: 'projects' }
@@ -136,9 +137,12 @@ function AppInner() {
     return c;
   })();
 
-  return (
+  const screen = (
     <SafeAreaView style={styles.root}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.panel} />
+      <StatusBar
+        barStyle={themeMode === 'dark' ? 'light-content' : 'dark-content'}
+        backgroundColor={theme.colors.nav}
+      />
 
       <Header
         crumbs={crumbs}
@@ -223,6 +227,7 @@ function AppInner() {
       <Toast state={toast} onDone={() => setToast(null)} />
     </SafeAreaView>
   );
+  return <ThemeModeContext.Provider value={themeMode}>{screen}</ThemeModeContext.Provider>;
 }
 
 function HealthDot({ healthy }: { healthy: boolean | null }) {

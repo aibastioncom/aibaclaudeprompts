@@ -654,7 +654,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: theme.colors.text,
   },
-  costValueActive: { color: theme.colors.accent },
+  costValueActive: { color: theme.colors.accentText },
   costValueDim: { color: theme.colors.textDim },
   usageSub: {
     color: theme.colors.textDim,
@@ -716,6 +716,6 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '600',
   },
-  summaryValueAccent: { color: theme.colors.accent },
+  summaryValueAccent: { color: theme.colors.accentText },
   summaryValueDim: { color: theme.colors.textDim },
 });

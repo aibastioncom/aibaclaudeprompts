@@ -92,13 +92,13 @@ const variantStyles: Record<Variant, { bg: any; hoverBg: any; pressBg: any; text
     bg: { backgroundColor: theme.colors.accent },
     hoverBg: { backgroundColor: theme.colors.accentHover },
     pressBg: { backgroundColor: theme.colors.accentPress },
-    text: { color: '#ffffff' },
+    text: { color: theme.colors.onAccent },
   },
   secondary: {
     bg: { backgroundColor: theme.colors.accentDim, borderWidth: 0 },
     hoverBg: { backgroundColor: theme.colors.accentDimHover },
     pressBg: { backgroundColor: theme.colors.accentDimPress },
-    text: { color: theme.colors.accent },
+    text: { color: theme.colors.accentText },
   },
   ghost: {
     bg: { backgroundColor: 'transparent' },
@@ -110,6 +110,6 @@ const variantStyles: Record<Variant, { bg: any; hoverBg: any; pressBg: any; text
     bg: { backgroundColor: theme.colors.danger },
     hoverBg: { backgroundColor: theme.colors.dangerHover },
     pressBg: { backgroundColor: theme.colors.dangerPress },
-    text: { color: '#ffffff' },
+    text: { color: theme.colors.onDanger },
   },
 };

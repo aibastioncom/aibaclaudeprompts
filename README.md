@@ -19,12 +19,12 @@ as modules — no logic is duplicated.
 | What | Where |
 |---|---|
 | **Docker Hub image** | <https://hub.docker.com/r/aibastion/aibaclaudeprompts> |
-| **Docker Hub tags** (pick a version) | <https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags> → [0.15.0](https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags?name=0.15.0) |
+| **Docker Hub tags** (pick a version) | <https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags> → [0.16.0](https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags?name=0.16.0) |
 | **Source code** | <https://github.com/aibastioncom/aibaclaudeprompts> |
 | **Releases / tags** | <https://github.com/aibastioncom/aibaclaudeprompts/tags> |
 
 ```sh
-docker pull aibastion/aibaclaudeprompts:0.15.0   # pinned to a release
+docker pull aibastion/aibaclaudeprompts:0.16.0   # pinned to a release
 docker pull aibastion/aibaclaudeprompts:latest     # rolling
 ```
 
@@ -60,6 +60,10 @@ the frontend from source — it is not part of running the app.
 `backend/app.py` resolves `utils/` relative to itself.
 
 ## What you can do in the UI
+
+The web UI opens in Aibastion's deep-navy dark theme by default. Switch to
+**Light mode** in the header to use the light palette; your choice is saved
+in your browser.
 
 1. **Projects screen** — list of `~/.claude/projects/*` with a filter box.
 2. **Sessions screen** — sessions inside a project, with the
@@ -240,7 +244,7 @@ documented as a **local-run-only** feature for now, not a Docker one.
 
 Image page: <https://hub.docker.com/r/aibastion/aibaclaudeprompts>.
 All published tags: <https://hub.docker.com/r/aibastion/aibaclaudeprompts/tags>.
-Pin to a specific release with `:0.15.0` instead of `:latest`. Then open
+Pin to a specific release with `:0.16.0` instead of `:latest`. Then open
 <http://localhost:8765>.
 
 The same bind-mount, OS-specific quoting, stop, and Linux file-ownership

@@ -366,7 +366,7 @@ export function ReportConfigModal({
                           <Icon
                             name="check"
                             size={12}
-                            color={theme.colors.text}
+                            color={theme.colors.onAccent}
                             strokeWidth={3}
                           />
                         )}
@@ -477,7 +477,7 @@ export function ReportConfigModal({
                           <Icon
                             name="check"
                             size={12}
-                            color={theme.colors.text}
+                            color={theme.colors.onAccent}
                             strokeWidth={3}
                           />
                         )}
@@ -619,9 +619,9 @@ export function ReportConfigModal({
               ]}
             >
               {downloading ? (
-                <ActivityIndicator size="small" color="#fff" />
+                <ActivityIndicator size="small" color={theme.colors.onAccent} />
               ) : (
-                <Icon name="download" size={14} color="#fff" />
+                <Icon name="download" size={14} color={theme.colors.onAccent} />
               )}
               <Text style={[styles.footBtnText, styles.footBtnTextPrimary, { marginLeft: 6 }]}>
                 {downloading ? 'Generating…' : 'Generate PDF'}
@@ -942,8 +942,8 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.accent,
     backgroundColor: theme.colors.accent,
   },
-  footBtnPrimaryHover: { backgroundColor: theme.colors.accentPress },
+  footBtnPrimaryHover: { backgroundColor: theme.colors.accentHover },
   footBtnDisabled: { opacity: 0.5 },
   footBtnText: { color: theme.colors.text, fontSize: 13, fontWeight: '600' },
-  footBtnTextPrimary: { color: '#ffffff' },
+  footBtnTextPrimary: { color: theme.colors.onAccent },
 });

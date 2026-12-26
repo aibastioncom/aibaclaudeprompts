@@ -21,7 +21,7 @@ export function Stat({
       <Text
         style={[
           styles.statValue,
-          tone === 'accent' && { color: theme.colors.accent },
+          tone === 'accent' && { color: theme.colors.accentText },
         ]}
       >
         {value}

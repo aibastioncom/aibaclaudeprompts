@@ -63,7 +63,7 @@ export function sessionLinks(s: Session): SessionLink[] {
 
 const styles = StyleSheet.create({
   pill: {
-    backgroundColor: theme.colors.accent + '22',
+    backgroundColor: theme.colors.accentDim,
     borderWidth: 1,
     borderColor: theme.colors.accent,
     paddingHorizontal: theme.spacing.sm,
@@ -71,10 +71,10 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.sm,
   } as any,
   pillLink: { cursor: 'pointer' } as any,
-  pillHover: { backgroundColor: theme.colors.accent + '44' },
+  pillHover: { backgroundColor: theme.colors.accentDimHover },
   pillPress: { opacity: 0.7 },
   text: {
-    color: theme.colors.accent,
+    color: theme.colors.accentText,
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.5,
