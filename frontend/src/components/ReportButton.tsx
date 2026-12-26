@@ -151,7 +151,7 @@ const styles = StyleSheet.create({
   btnBusy: { opacity: 0.65 },
   spinner: { marginRight: 2 },
   label: {
-    color: theme.colors.accent,
+    color: theme.colors.accentText,
     fontSize: 12,
     fontWeight: '600',
   },

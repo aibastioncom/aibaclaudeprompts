@@ -1,3 +1,5 @@
+import { createContext } from 'react';
+
 // Color tokens resolve to CSS variables at render time so a single
 // document-root mutation switches the whole UI between dark / light
 // without re-creating StyleSheets. RN Web passes `var(--name)` strings
@@ -6,6 +8,7 @@
 export const theme = {
   colors: {
     bg:           'var(--color-bg)',
+    nav:          'var(--color-nav)',
     panel:        'var(--color-panel)',
     panelAlt:     'var(--color-panel-alt)',
     panelHover:   'var(--color-panel-hover)',
@@ -14,6 +17,8 @@ export const theme = {
     text:         'var(--color-text)',
     textDim:      'var(--color-text-dim)',
     accent:       'var(--color-accent)',
+    accentText:   'var(--color-accent-text)',
+    onAccent:     'var(--color-on-accent)',
     accentHover:  'var(--color-accent-hover)',
     accentPress:  'var(--color-accent-press)',
     accentDim:    'var(--color-accent-dim)',
@@ -21,7 +26,9 @@ export const theme = {
     accentDimPress: 'var(--color-accent-dim-press)',
     success:      'var(--color-success)',
     warning:      'var(--color-warning)',
+    warningBg:    'var(--color-warning-bg)',
     danger:       'var(--color-danger)',
+    onDanger:     'var(--color-on-danger)',
     dangerHover:  'var(--color-danger-hover)',
     dangerPress:  'var(--color-danger-press)',
     inputBg:      'var(--color-input-bg)',
@@ -59,29 +66,40 @@ export const theme = {
 
 export type ThemeMode = 'dark' | 'light';
 
+const DEFAULT_THEME: ThemeMode = 'dark';
+// SVG images can't inherit root CSS variables; their colors follow React state.
+export const ThemeModeContext = createContext<ThemeMode>(DEFAULT_THEME);
+
 type Palette = Record<keyof typeof theme.colors, string>;
 
+// Aibastion brand surfaces, cyan ramp and accent washes. Amber is reserved
+// for pricing in the design system, so app warnings use muted cyan instead.
 const DARK: Palette = {
-  bg: '#0e1116',
-  panel: '#161b22',
-  panelAlt: '#1c232c',
-  panelHover: '#252c36',
-  panelPress: '#1a2029',
-  border: '#2a313c',
-  text: '#e6edf3',
-  textDim: '#8b949e',
-  accent: '#7c5cff',
-  accentHover: '#9275ff',
-  accentPress: '#6446ff',
-  accentDim: '#2a2255',
-  accentDimHover: '#372e6e',
-  accentDimPress: '#1f1942',
-  success: '#3fb950',
-  warning: '#d29922',
-  danger: '#f85149',
-  dangerHover: '#ff6b62',
-  dangerPress: '#cf3a32',
-  inputBg: '#0b0f14',
+  bg: '#020b19',
+  nav: 'rgba(3, 16, 32, 0.78)',
+  panel: 'rgba(11, 39, 64, 0.7)',
+  panelAlt: '#061b32',
+  panelHover: '#0a3357',
+  panelPress: '#07203b',
+  border: 'rgba(40, 100, 134, 0.6)',
+  text: '#f4f9ff',
+  textDim: '#aebdce',
+  accent: '#45dcff',
+  accentText: '#45dcff',
+  onAccent: '#020b19',
+  accentHover: '#6fe6ff',
+  accentPress: '#06b6d4',
+  accentDim: 'rgba(69, 220, 255, 0.08)',
+  accentDimHover: 'rgba(69, 220, 255, 0.16)',
+  accentDimPress: 'rgba(69, 220, 255, 0.12)',
+  success: '#4ade80',
+  warning: '#84c8e1',
+  warningBg: 'rgba(132, 200, 225, 0.10)',
+  danger: '#f87171',
+  onDanger: '#020b19',
+  dangerHover: '#fca5a5',
+  dangerPress: '#ef4444',
+  inputBg: '#031327',
   bannerBg: '#3a1d1d',
   bannerText: '#fbbcbc',
   bannerCodeBg: '#1a0d0d',
@@ -95,25 +113,31 @@ const DARK: Palette = {
 };
 
 const LIGHT: Palette = {
-  bg: '#ffffff',
-  panel: '#f6f8fa',
-  panelAlt: '#eaeef2',
-  panelHover: '#dfe3e8',
-  panelPress: '#d0d7de',
-  border: '#d0d7de',
-  text: '#1f2328',
-  textDim: '#656d76',
-  accent: '#7c5cff',
-  accentHover: '#9275ff',
-  accentPress: '#6446ff',
-  accentDim: '#e7e1ff',
-  accentDimHover: '#d8ceff',
-  accentDimPress: '#c7b8ff',
-  success: '#1f883d',
-  warning: '#9a6700',
-  danger: '#cf222e',
-  dangerHover: '#e5534b',
-  dangerPress: '#a40e26',
+  bg: '#f4f9ff',
+  nav: 'rgba(244, 249, 255, 0.85)',
+  panel: 'rgba(255, 255, 255, 0.85)',
+  panelAlt: '#e6f0fa',
+  panelHover: '#d5e7f5',
+  panelPress: '#c5e8f7',
+  border: 'rgba(15, 23, 42, 0.12)',
+  text: '#0f172a',
+  textDim: '#475569',
+  accent: '#0891b2',
+  // The darker cyan keeps small text readable even on accent washes.
+  accentText: '#155e75',
+  onAccent: '#020b19',
+  accentHover: '#06b6d4',
+  accentPress: '#0891b2',
+  accentDim: 'rgba(8, 145, 178, 0.10)',
+  accentDimHover: 'rgba(8, 145, 178, 0.16)',
+  accentDimPress: 'rgba(8, 145, 178, 0.20)',
+  success: '#15803d',
+  warning: '#164e63',
+  warningBg: 'rgba(8, 145, 178, 0.10)',
+  danger: '#b91c1c',
+  onDanger: '#ffffff',
+  dangerHover: '#dc2626',
+  dangerPress: '#991b1b',
   inputBg: '#ffffff',
   bannerBg: '#ffebe9',
   bannerText: '#82071e',
@@ -126,7 +150,14 @@ const LIGHT: Palette = {
   csvDim: '#1e40af',
 };
 
-export const palettes: Record<ThemeMode, Palette> = { dark: DARK, light: LIGHT };
+const palettes: Record<ThemeMode, Palette> = { dark: DARK, light: LIGHT };
+const colorKeys = Object.keys(theme.colors) as (keyof Palette)[];
+const tokenKeys = new Map<string, keyof Palette>(colorKeys.map((key) => [theme.colors[key], key]));
+
+export function resolveThemeColor(color: string, mode: ThemeMode): string {
+  const key = tokenKeys.get(color);
+  return key ? palettes[mode][key] : color;
+}
 
 function cssVarName(key: string): string {
   return '--color-' + key.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
@@ -139,40 +170,30 @@ export function applyTheme(mode: ThemeMode): void {
   for (const [k, v] of Object.entries(p)) {
     root.style.setProperty(cssVarName(k), v);
   }
+  root.style.backgroundColor = p.bg;
   // Hint native form controls / scrollbars to follow the theme.
-  (root.style as any).colorScheme = mode;
+  root.style.colorScheme = mode;
 }
 
-// Theme persistence key. Kept short and namespaced under the
-// app's own key so a future tenanting concern (e.g. multiple
-// backends on the same domain) doesn't conflict.
+// Keep the same key so existing explicit choices survive the new default.
 const THEME_STORAGE_KEY = 'aibaclaudeprompts:themeMode';
 
 export function loadThemeMode(): ThemeMode {
-  // Default to LIGHT — the main page (web UI) defaults to light
-  // per user spec (overrides the original dark default). The
-  // choice persists in localStorage; the toggle in the top-right
-  // header switches to dark. Web-only; falls back to 'light' when
-  // localStorage isn't available (SSR, privacy-mode).
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-    return 'light';
-  }
+  if (typeof window === 'undefined') return DEFAULT_THEME;
   try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    const stored = window.localStorage?.getItem(THEME_STORAGE_KEY);
     if (stored === 'dark' || stored === 'light') return stored;
   } catch {
     // localStorage can throw in some sandboxed contexts; fall
     // through to the default rather than breaking startup.
   }
-  return 'light';
+  return DEFAULT_THEME;
 }
 
 export function saveThemeMode(mode: ThemeMode): void {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-    return;
-  }
+  if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, mode);
+    window.localStorage?.setItem(THEME_STORAGE_KEY, mode);
   } catch {
     // Same swallowing rationale as loadThemeMode — a storage
     // failure shouldn't break the toggle UX.

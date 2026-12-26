@@ -344,7 +344,7 @@ function MetaPill({
       <Text
         style={[
           styles.pillValue,
-          tone === 'accent' && { color: theme.colors.accent },
+          tone === 'accent' && { color: theme.colors.accentText },
         ]}
       >
         {value}
@@ -1191,7 +1191,7 @@ function CostLikeHistoryCard({
                   style={[
                     styles.historyTotal,
                     showAmount != null &&
-                      showAmount > 0 && { color: theme.colors.accent },
+                      showAmount > 0 && { color: theme.colors.accentText },
                   ]}
                 >
                   {showAmount != null ? `$${showAmount.toFixed(4)}` : '—'}
@@ -1200,7 +1200,7 @@ function CostLikeHistoryCard({
                   <Text
                     style={[
                       styles.historyDelta,
-                      f.delta > 0 && { color: theme.colors.accent },
+                      f.delta > 0 && { color: theme.colors.accentText },
                       f.delta < 0 && { color: theme.colors.danger },
                     ]}
                   >
@@ -1239,7 +1239,7 @@ function QuotaBar({
         <Text
           style={[
             styles.quotaPct,
-            pct != null && { color: near ? theme.colors.warning : theme.colors.accent },
+            pct != null && { color: near ? theme.colors.warning : theme.colors.accentText },
           ]}
         >
           {percent != null ? `${percent}% used` : '—'}
@@ -1669,7 +1669,7 @@ function ContextTab({
             <Text
               style={[
                 styles.bigNumValue,
-                usage && { color: theme.colors.accent },
+                usage && { color: theme.colors.accentText },
               ]}
             >
               {usage ? `${usage.used} / ${usage.total}` : '—'}
@@ -1913,7 +1913,7 @@ const styles = StyleSheet.create({
   tabActive: { backgroundColor: theme.colors.accent },
   tabHover: { backgroundColor: theme.colors.panelAlt },
   tabText: { color: theme.colors.textDim, fontSize: 13, fontWeight: '600' },
-  tabTextActive: { color: '#ffffff' },
+  tabTextActive: { color: theme.colors.onAccent },
 
 
   kvRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 4, gap: theme.spacing.lg } as any,
@@ -1950,7 +1950,7 @@ const styles = StyleSheet.create({
   },
   promptToggleHover: { opacity: 0.75 },
   promptToggleText: {
-    color: theme.colors.accent,
+    color: theme.colors.accentText,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -2033,7 +2033,7 @@ const styles = StyleSheet.create({
   } as any,
   historyWhen: { color: theme.colors.text, fontSize: 13, fontWeight: '600' },
   historyBadge: {
-    color: theme.colors.accent,
+    color: theme.colors.accentText,
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 1,
@@ -2209,7 +2209,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.accent,
     borderColor: theme.colors.accent,
   },
-  checkboxTick: { color: '#fff', fontSize: 12, fontWeight: '700', lineHeight: 14 },
+  checkboxTick: { color: theme.colors.onAccent, fontSize: 12, fontWeight: '700', lineHeight: 14 },
   checkboxLabel: { flex: 1, color: theme.colors.text, fontSize: 12 } as any,
 
   modeToggle: {
@@ -2255,7 +2255,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   } as any,
-  modeCardTitleActive: { color: theme.colors.accent },
+  modeCardTitleActive: { color: theme.colors.accentText },
   modeCardDot: {
     width: 18,
     height: 18,
@@ -2270,7 +2270,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.accent,
     borderColor: theme.colors.accent,
   },
-  modeCardDotTick: { color: '#fff', fontSize: 11, fontWeight: '700', lineHeight: 13 },
+  modeCardDotTick: { color: theme.colors.onAccent, fontSize: 11, fontWeight: '700', lineHeight: 13 },
   modeCardDesc: { color: theme.colors.textDim, fontSize: 12, lineHeight: 17 },
 
   quotaRow: { marginBottom: theme.spacing.md },

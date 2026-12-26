@@ -43,7 +43,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: theme.spacing.xl,
     borderBottomWidth: 1,
     borderColor: theme.colors.border,
-    backgroundColor: theme.colors.panel,
+    backgroundColor: theme.colors.nav,
   },
   leftSlot: { flexDirection: 'row', alignItems: 'center', marginRight: theme.spacing.lg } as any,
   left: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.spacing.lg } as any,

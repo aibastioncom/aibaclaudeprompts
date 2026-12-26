@@ -205,7 +205,7 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: theme.spacing.md,
   },
-  barCount: { color: theme.colors.accent, fontSize: 13, fontWeight: '600' },
+  barCount: { color: theme.colors.accentText, fontSize: 13, fontWeight: '600' },
   kvRow: {
     flexDirection: 'row',
     paddingVertical: theme.spacing.sm,

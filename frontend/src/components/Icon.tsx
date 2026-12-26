@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import { Image } from 'react-native';
-import { palettes, theme } from '../theme';
+import { resolveThemeColor, theme, ThemeModeContext } from '../theme';
 
 // Inline SVG icon set. Zero external deps — encoded as base64 data URIs
 // and rendered through <Image>. RN Web renders Image as a CSS
@@ -83,39 +83,12 @@ type Props = {
 // Base64-encode for use inside a data: URI. RN Web's Image accepts
 // data: URIs but its CSS background-image URL-encoder chokes on some
 // characters in raw SVG (notably `>` and `#`) — base64 sidesteps that
-// entirely. Encoding is done at module load (one time per icon/color
-// combo) so renders are pure URI lookups.
+// entirely.
 function toBase64(s: string): string {
   // globalThis.btoa is available in every browser and React Native (Hermes
   // + JSC both polyfill it). Encoding is ASCII-safe; SVG markup is too.
   if (typeof globalThis.btoa === 'function') return globalThis.btoa(s);
   return s;
-}
-
-// Resolve a theme color token (which is normally `var(--color-…)`) to a
-// real hex string the SVG can embed. SVG <img>s are isolated documents
-// that don't inherit the parent's CSS custom properties, so any var()
-// reference inside the data URI would render as the literal text "var(...)"
-// or fall back to black. Reads the computed value from :root at render
-// time so light/dark switching still works. Web-only — native callers
-// should pass an already-resolved hex.
-function resolveColor(token: string): string {
-  if (typeof token !== 'string') return String(token);
-  if (!token.startsWith('var(')) return token; // already a hex
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    // Native: fall back to the dark palette. Light mode is web-only today.
-    const fallback = palettes.dark as Record<string, string>;
-    const m = /var\(--color-([a-z0-9-]+)\)/.exec(token);
-    return m ? fallback[m[1]] || '#000' : '#000';
-  }
-  // Web: read the computed custom property from :root so we honor the
-  // active palette, including future palette swaps.
-  const name = /var\(--color-([a-z0-9-]+)\)/.exec(token)?.[1];
-  if (!name) return token;
-  const val = getComputedStyle(document.documentElement)
-    .getPropertyValue(`--color-${name}`)
-    .trim();
-  return val || token;
 }
 
 export function Icon({
@@ -124,9 +97,8 @@ export function Icon({
   color = theme.colors.text,
   strokeWidth = 2,
 }: Props) {
-  // Resolve the theme CSS var to a real hex so the SVG embeds a real
-  // color (not `var(--…)` — SVG inside <img> doesn't inherit CSS vars).
-  const resolvedColor = resolveColor(color);
+  // Resolve against the active mode rather than the previous DOM paint.
+  const resolvedColor = resolveThemeColor(color, useContext(ThemeModeContext));
   const inner = PATHS[name];
   const svg =
     `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='${resolvedColor}' stroke-width='${strokeWidth}'>` +

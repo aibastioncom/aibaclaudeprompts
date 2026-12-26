@@ -319,12 +319,7 @@ export function SessionsScreen({ project, onPick, notify }: Props) {
                     copiedId === item.session_id && styles.copyBtnCopied,
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.copyBtnText,
-                      copiedId === item.session_id && styles.copyBtnTextCopied,
-                    ]}
-                  >
+                  <Text style={styles.copyBtnText}>
                     {copiedId === item.session_id ? 'Copied!' : 'Copy'}
                   </Text>
                 </Pressable>
@@ -392,7 +387,7 @@ const styles = StyleSheet.create({
     gap: 6,
   } as any,
   reportBtnText: {
-    color: theme.colors.accent,
+    color: theme.colors.accentText,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -428,7 +423,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: theme.colors.warning + '22',
+    backgroundColor: theme.colors.warningBg,
     borderWidth: 1,
     borderColor: theme.colors.warning,
     paddingHorizontal: theme.spacing.sm,
@@ -485,7 +480,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: theme.colors.text,
   },
-  costValueActive: { color: theme.colors.accent },
+  costValueActive: { color: theme.colors.accentText },
   costValueDim: { color: theme.colors.textDim },
   costValueStale: { color: theme.colors.warning },
   usageSub: {
@@ -522,8 +517,7 @@ const styles = StyleSheet.create({
   copyBtnHover: { backgroundColor: theme.colors.accentHover },
   copyBtnPress: { backgroundColor: theme.colors.accentPress },
   copyBtnCopied: { backgroundColor: theme.colors.accentPress },
-  copyBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '600' },
-  copyBtnTextCopied: { color: '#ffffff' },
+  copyBtnText: { color: theme.colors.onAccent, fontSize: 12, fontWeight: '600' },
   chev: { color: theme.colors.textDim, fontSize: 22, paddingHorizontal: theme.spacing.sm },
   sep: { height: 1, backgroundColor: theme.colors.border, marginVertical: 2 },
   empty: { color: theme.colors.textDim, padding: theme.spacing.lg },

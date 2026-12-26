@@ -26,7 +26,7 @@ export function FilePathLink({ path, style }: { path: string; style?: StyleProp<
 
 const linkStyles = StyleSheet.create({
   link: { textDecorationLine: 'underline' },
-  linkHover: { color: theme.colors.accent },
+  linkHover: { color: theme.colors.accentText },
 });
 
 type Props = {
